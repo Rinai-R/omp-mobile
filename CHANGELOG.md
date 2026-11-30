@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- `/mobile` on a computer signed in to a relay starts the daemon with that relay, and binds loopback when the computer has no Tailscale, instead of failing with `cannot read tailscale status`. It then says the daemon serves through the relay rather than showing a code the phone cannot reach.
+
+### 中文
+
+- 已登录 relay 的电脑上，`/mobile` 会带上这个 relay 启动 daemon；电脑没有 Tailscale 时改绑本机回环地址，不再报 `cannot read tailscale status` 退出。这时它会提示 daemon 正经 relay 提供服务，而不是显示手机连不上的二维码。
+
 ## v0.8.9
 
 - An APK update download can be cancelled: after you confirm, its system download, partial file and saved offer are removed (#106, thanks @tingQian).
