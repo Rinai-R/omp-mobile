@@ -4,6 +4,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.8.10
+
 - `/mobile` on a computer signed in to a relay starts the daemon with that relay, and binds loopback when the computer has no Tailscale, instead of failing with `cannot read tailscale status`. It then says the daemon serves through the relay rather than showing a code the phone cannot reach.
 
 ### 中文
