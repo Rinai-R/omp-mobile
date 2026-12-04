@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- A herdr session whose link to the terminal ended (herdr restarted or went quiet, the daemon reconnected) shows running and idle as herdr reports again, in the list and in the open chat, which reconnects by itself. Before, it kept the state it had when the link ended until it was reopened. A session whose omp exited mid-turn is no longer listed as running.
+
+### 中文
+
+- herdr 会话与终端的连接断开后（herdr 重启或静默、daemon 重连），列表和已打开的对话页重新按 herdr 上报显示运行中 / 空闲，对话页会自己重连。之前会一直停在断开时的状态，直到重新打开。omp 在一轮中途退出的会话不再一直显示运行中。
+
 ## v0.8.11
 
 - A session whose omp runs in a herdr terminal now opens on the phone through herdr instead of a takeover: the owner's omp keeps running in its terminal and the phone is one more way into it. The list marks it "herdr" (running and waiting as herdr reports), the chat says "via herdr t7". A message is typed into that omp once the owner's own draft is sent or cleared, Stop interrupts it, and a tool approval or question shows its dialog box with keys (↑ ↓ Enter Esc y n), which go in only while that same dialog is still up. Messages arrive whole, as omp writes them; photos and model switching wait for the omp-mobile extension bridge. Sessions outside herdr open as before. `omp-mobile --herdr auto|on|off` (default auto).
