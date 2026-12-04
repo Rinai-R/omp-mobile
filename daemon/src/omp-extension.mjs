@@ -9,6 +9,8 @@
  *
  * It runs on the Bun that ships inside omp (`BUN_BE_BUN=1`), so no separate
  * Node.js is needed, and binds this computer's Tailscale IPv4 (`--host tailscale`).
+ * A computer signed in to a relay also serves through it, and binds loopback
+ * when it has no Tailscale.
  *
  * In every omp it is loaded into, it also watches for the daemon's takeover
  * request for the session that omp has open (a file beside the session file,
@@ -34,6 +36,8 @@ const START_TIMEOUT_MS = 20_000;
 const POLL_MS = 1_500;
 /** How long the code stays up without a phone connecting. */
 const SHOW_MS = 5 * 60_000;
+/** The daemon's default relay directory (`--relay-dir`), where a signed-in relay keeps its server. */
+const RELAY_DIR = join(HOME, "relay");
 /** How often the session's takeover request is looked for, and how stale one may be. */
 const TAKEOVER_POLL_MS = 500;
 const TAKEOVER_MAX_AGE_MS = 60_000;
@@ -47,6 +51,21 @@ const SUBCOMMANDS = [
   { value: "stop", label: "stop", description: "Stop the background daemon" },
   { value: "hide", label: "hide", description: "Hide the pairing code" },
 ];
+
+/**
+ * The relay this computer is signed in to, read from the server credentials
+ * the daemon keeps in `dir`; undefined when it never signed in to one.
+ * @param {string} [dir]
+ * @returns {string | undefined}
+ */
+export function savedRelay(dir = RELAY_DIR) {
+  try {
+    const { serverUrl } = JSON.parse(readFileSync(join(dir, "server-credentials.json"), "utf8"));
+    return typeof serverUrl === "string" && serverUrl !== "" ? serverUrl : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The daemon's `/status`, or undefined when it does not answer. */
 async function status(state) {
@@ -431,11 +450,19 @@ export default function ompMobile(pi) {
       if (running === undefined) {
         ctx.ui.notify("OMP Mobile: starting the daemon…", "info");
         try {
-          running = await startDaemon(ctx.cwd);
+          running = await startDaemon(ctx.cwd, savedRelay());
         } catch (error) {
           ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
           return;
         }
+      }
+      if (running.relay && ["127.0.0.1", "[::1]", "localhost"].includes(new URL(running.url).hostname)) {
+        // Bound to loopback (no Tailscale): a phone can only come in through the relay.
+        ctx.ui.notify(
+          `OMP Mobile: serving through ${running.relay} (no Tailscale) · pid ${running.pid}. Phones paired through it connect; /mobile relay pairs another.`,
+          "info",
+        );
+        return;
       }
       show(ctx, running);
     },

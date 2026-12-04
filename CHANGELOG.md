@@ -10,11 +10,51 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 - 在 herdr 终端里运行的 omp 会话，手机现在经 herdr 打开，不再接管：电脑上的 omp 照常在终端里跑，手机只是多一个入口。列表里标「herdr」（运行中 / 等你 按 herdr 上报的状态），对话页显示「经 herdr t7」。手机发的消息会等你在终端里的草稿发出或清空后再输入；「停止」会中断它；工具审批或提问会显示终端里的对话框和按键（↑ ↓ Enter Esc y n），只有终端里仍是同一个对话框时按键才会生效。消息按整条显示（omp 写入会话文件后）；发图片和切换模型要等 omp-mobile 扩展桥接。不在 herdr 里的会话照旧。`omp-mobile --herdr auto|on|off`（默认 auto）。
 
-- A delegation's subagents show right under its step in the chat: each `task` row and each `wait` row (where the turn sits while subagents work in the background) lists the subagents it started or waits on, with a live Running / Done / Failed status; one tap opens the subagent's transcript, and a subagent's own delegations open the same way. Before, they were only in the step's Details sheet, and only for `task`, which OMP now returns from at once, so the list there was often empty.
+## v0.8.10
+
+- `/mobile` on a computer signed in to a relay starts the daemon with that relay, and binds loopback when the computer has no Tailscale, instead of failing with `cannot read tailscale status`. It then says the daemon serves through the relay rather than showing a code the phone cannot reach.
 
 ### 中文
 
-- 委派给子代理的步骤下方直接显示子代理：对话里每个 `task` 行和 `wait` 行（子代理在后台工作时回合停在这里）都会列出它启动或等待的子代理，并实时显示运行中 / 已完成 / 失败；点一下即打开该子代理的记录，子代理自己再委派的也一样。以前只在步骤的「Details」面板里、且只对 `task` 显示，而 OMP 现在派发后立即返回，那里常常是空的。
+- 已登录 relay 的电脑上，`/mobile` 会带上这个 relay 启动 daemon；电脑没有 Tailscale 时改绑本机回环地址，不再报 `cannot read tailscale status` 退出。这时它会提示 daemon 正经 relay 提供服务，而不是显示手机连不上的二维码。
+
+## v0.8.9
+
+- An APK update download can be cancelled: after you confirm, its system download, partial file and saved offer are removed (#106, thanks @tingQian).
+- The lists of tool commands OMP 19 announces for the model no longer show as gray notice lines in the chat; warnings, errors and sign-in links still do (#107, thanks @tingQian).
+
+### 中文
+
+- APK 更新下载可以取消：确认后会移除系统下载任务、未完成的文件和保存的更新记录（#106，感谢 @tingQian）。
+- OMP 19 发给模型的工具命令列表不再在对话里显示成灰色提示；警告、错误和登录链接仍会显示（#107，感谢 @tingQian）。
+
+## v0.8.8
+
+- Files the agent wrote or named in a reply can be downloaded on the phone. A finished turn lists them under the reply, a write step's Details sheet lists its file, and the file icon in the chat header opens every file of the session. Tap one to download it and open the share sheet (save, open in another app, send); tap it again later to share the copy on the phone. Only files the session wrote, or named under its directory, are served; files that may hold secrets (`.env*`, keys, `.ssh`, `.git`, …) never are. Downloads are capped at 100 MB on a direct connection and 20 MB through the relay, with progress on both. Needs omp-mobile on the computer from this version. (#102)
+- Answer HTML forms and structured questions on the phone, with field validation, descriptions, tables and images. Dialogs queue by request ID, keep regular drafts across restarts, and distinguish answering later from cancelling; secret inputs are not persisted. Requires an updated daemon, and works with stock OMP. (#103, thanks @tingQian)
+
+### 中文
+
+- 智能体写出或在回复里提到的文件可以在手机上下载。回合结束后回复下方列出这些文件，写文件步骤的「Details」面板列出它写的文件，对话标题栏的文件图标可打开整个会话的文件。点一下即下载并打开系统分享面板（保存、用其他应用打开、发送）；之后再点会直接分享手机上的副本。只提供该会话写过的文件，或回复里提到的、位于会话目录下的文件；可能含密钥的文件（`.env*`、密钥、`.ssh`、`.git` 等）一律不提供。直连单个文件上限 100 MB，经中继 20 MB，两种方式都显示进度。电脑上的 omp-mobile 也需要更新到此版本。（#102）
+- 手机支持 HTML 表单和结构化提问，保留字段校验、说明、表格及图片；多个问题按请求 ID 排队，普通草稿重启后恢复，区分稍后回答与取消问题，密码输入不落盘。需配套更新 daemon，无需修改 OMP。（#103，感谢 @tingQian）
+
+- OMP's "Tool commands: added …" notice (the MCP/tool list it sends for the model when a session opens) no longer shows in the chat. The older `xd://: mounted …` notices were already hidden; the new wording arrived in a different frame and reached the app anyway.
+
+### 中文
+
+- 会话打开时 OMP 发给模型的「Tool commands: added …」（MCP/工具列表）通知不再出现在聊天里。旧的 `xd://: mounted …` 已经隐藏，新版换了措辞和通道后仍会漏到 App 上。
+
+## v0.8.7
+
+- A delegation's subagents show right under its step in the chat: each `task` row and each `wait` row (where the turn sits while subagents work in the background) lists the subagents it started or waits on, with a live Running / Done / Failed status; one tap opens the subagent's transcript, and a subagent's own delegations open the same way. Before, they were only in the step's Details sheet, and only for `task`, which OMP now returns from at once, so the list there was often empty. (#98)
+- An approval request without a title (an `ask` form) no longer crashes the app when opened, from the home card or the chat. Requests the phone cannot answer, such as forms, show **Input requested** and a note that they can’t be answered in the app (#97, fixes #85).
+- An APK update keeps downloading after you switch apps or lock the screen, and picks the download up again if Android stopped the app; once it finishes, only a private copy checked against the release's SHA-256 is offered for install (#100, thanks @tingQian).
+
+### 中文
+
+- 委派给子代理的步骤下方直接显示子代理：对话里每个 `task` 行和 `wait` 行（子代理在后台工作时回合停在这里）都会列出它启动或等待的子代理，并实时显示运行中 / 已完成 / 失败；点一下即打开该子代理的记录，子代理自己再委派的也一样。以前只在步骤的「Details」面板里、且只对 `task` 显示，而 OMP 现在派发后立即返回，那里常常是空的。（#98）
+- 没有标题的审批请求（如 `ask` 表单）在首页卡片或对话里打开时不再闪退；手机无法作答的请求（如表单）会显示「等待你的输入」，并说明此类请求无法在手机上回答（#97，修复 #85）。
+- APK 更新在切到其他应用或锁屏后会继续下载，应用被系统关掉后重新打开也能接上；下载完成后，只有按发布的 SHA-256 校验过的私有副本才会交给安装（#100，感谢 @tingQian）。
 
 ## v0.8.6
 

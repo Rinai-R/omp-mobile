@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { pairingContent, pairingWidget } from "../src/omp-extension.mjs";
+import { pairingContent, pairingWidget, savedRelay } from "../src/omp-extension.mjs";
 import { readState, tokenOf } from "../src/state.mjs";
 import { Daemon, parseArgs } from "../src/server.mjs";
 
@@ -27,6 +27,16 @@ test("the state file counts only while its daemon process is alive", () => {
 
 test("the pairing link's token is what /mobile authenticates with", () => {
   assert.equal(tokenOf(pair), "a".repeat(48));
+});
+
+test("/mobile serves through the relay this computer signed in to, and none before it did", () => {
+  const relayDir = join(dir, "relay");
+  assert.equal(savedRelay(relayDir), undefined);
+  mkdirSync(relayDir, { recursive: true });
+  writeFileSync(join(relayDir, "server-credentials.json"), "{not json");
+  assert.equal(savedRelay(relayDir), undefined);
+  writeFileSync(join(relayDir, "server-credentials.json"), JSON.stringify({ serverUrl: "https://relay.example", refreshToken: "r" }));
+  assert.equal(savedRelay(relayDir), "https://relay.example");
 });
 
 test("the widget draws the whole code when it fits and never cuts it", () => {
