@@ -8,7 +8,7 @@ import {
 } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useColors, SANS, radius } from "../theme";
+import { useColors, SANS, MONO, radius } from "../theme";
 import { t } from "../i18n/index.ts";
 import { approvalText, optionLabel } from "../ompText";
 import {
@@ -33,7 +33,13 @@ import {
 import { remoteFormImage } from "../approvalMedia";
 import { ApprovalBlock, ApprovalSpans } from "./ApprovalContent";
 
-/** Native presentation of OMP's six dialog methods. Closing the view never answers the question. */
+/** How a terminal key reads on its button. */
+const KEY_LABELS: Record<string, string> = { up: "↑", down: "↓", left: "←", right: "→", enter: "Enter", esc: "Esc", tab: "Tab", space: "Space", y: "y", n: "n" };
+
+/**
+ * Native presentation of OMP's six dialog methods, and of a herdr terminal's dialog (`keys`: its screen, answered
+ * with keys). Closing the view never answers the question.
+ */
 export function ApprovalSheet({
   request,
   onAnswer,
@@ -156,8 +162,11 @@ export function ApprovalSheet({
   const expired = request.expiresAt !== undefined && now >= request.expiresAt;
   const requiresUpgrade =
     (request.method === "form" || request.method === "ask") && !canValidate;
+  // A dialog in a herdr terminal: shown as the terminal draws it, answered with keys.
+  const keysMode = request.method === "keys";
   const supported =
     form !== undefined ||
+    keysMode ||
     ["select", "confirm", "input", "editor"].includes(request.method);
   const disabled =
     !connected ||
@@ -456,6 +465,54 @@ export function ApprovalSheet({
               })}
             </>
           ) : null}
+          {keysMode ? (
+            <>
+              <ScrollView
+                horizontal
+                bounces={false}
+                style={{ maxHeight: 260, borderRadius: radius.md, backgroundColor: c.term }}
+                contentContainerStyle={{ padding: 12 }}
+              >
+                <Text selectable style={{ fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.termFg }}>
+                  {request.screen ?? ""}
+                </Text>
+              </ScrollView>
+              <Text style={{ color: c.fgMuted }}>{t("approval.keys.hint")}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {(request.keys ?? ["up", "down", "enter", "esc"]).map((key) => (
+                  <Pressable
+                    key={key}
+                    onPress={() => onAnswer({ keys: [key] })}
+                    disabled={disabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={key}
+                    style={({ pressed }) => ({
+                      minWidth: 56,
+                      minHeight: 44,
+                      paddingHorizontal: 12,
+                      borderRadius: radius.md,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      backgroundColor: c.inset,
+                      opacity: disabled ? 0.5 : pressed ? 0.7 : 1,
+                    })}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: MONO,
+                        fontSize: 15,
+                        lineHeight: 20,
+                        fontWeight: key === "enter" ? "600" : "400",
+                        color: key === "enter" ? c.tint : c.fg,
+                      }}
+                    >
+                      {KEY_LABELS[key] ?? key}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </>
+          ) : null}
           {request.method === "input" || request.method === "editor"
             ? input(
                 "answer",
@@ -502,21 +559,23 @@ export function ApprovalSheet({
               {t("approval.close")}
             </Text>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy || !connected}
-            onPress={() => onAnswer({ cancelled: true })}
-          >
-            <Text
-              style={{
-                color: c.sysRed,
-                padding: 8,
-                opacity: busy || !connected ? 0.5 : 1,
-              }}
+          {keysMode ? null : (
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy || !connected}
+              onPress={() => onAnswer({ cancelled: true })}
             >
-              {t("approval.cancelRequest")}
-            </Text>
-          </Pressable>
+              <Text
+                style={{
+                  color: c.sysRed,
+                  padding: 8,
+                  opacity: busy || !connected ? 0.5 : 1,
+                }}
+              >
+                {t("approval.cancelRequest")}
+              </Text>
+            </Pressable>
+          )}
         </View>
       </SheetSurface>
     </SheetHost>

@@ -16,6 +16,12 @@
  * request for the session that omp has open (a file beside the session file,
  * see `takeover.mjs`): it then says where the session went, stops the turn and
  * closes omp through OMP's own shutdown, so the phone can continue it.
+ *
+ * In an interactive omp it lists the tool approvals waiting there beside the
+ * session file too, and hands a phone's answer to OMP (`approval-bridge.mjs`),
+ * so a herdr session's approvals reach the phone as native approvals. OMP
+ * before 19.4.3 has no way to take an extension's answer: there, nothing is
+ * listed and the phone keeps answering the terminal dialog with keys.
  */
 import { spawn } from "node:child_process";
 import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
@@ -25,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { renderQr } from "./qr.mjs";
 import { Tailscale } from "./admission.mjs";
 import { requestPath, shellWord } from "./takeover.mjs";
+import { answerForChoice, approvalsPath, isApprovalId, readAnswer, removeAnswer, writeJson } from "./approval-bridge.mjs";
 import { alive, readState, tokenOf } from "./state.mjs";
 import { DEFAULT_RELAY, grouped, hostCode, loginFailure, pairingOutcome, relayCall, waitForPhone } from "./relay-control.mjs";
 
@@ -220,12 +227,76 @@ export default function ompMobile(pi) {
   /** The takeover watch for the session this omp has open. */
   let watching;
   let leaving = false;
+  /** The tool approvals waiting in this omp, by approval id, as the approvals file lists them. */
+  const approvals = new Map();
+  /** The session file those approvals are listed beside. */
+  let listedBeside;
+
+  const publishApprovals = (ctx) => {
+    const file = ctx.sessionManager.getSessionFile();
+    if (listedBeside !== undefined && listedBeside !== file) rmSync(approvalsPath(listedBeside), { force: true });
+    listedBeside = undefined;
+    if (typeof file !== "string" || file === "") return;
+    if (approvals.size === 0) {
+      rmSync(approvalsPath(file), { force: true });
+      return;
+    }
+    writeJson(approvalsPath(file), {
+      pid: process.pid,
+      sessionId: ctx.sessionManager.getSessionId(),
+      at: Date.now(),
+      approvals: [...approvals.values()],
+    });
+    listedBeside = file;
+  };
+
+  /** The phone's choices that wait for this omp's approvals, handed to OMP; it takes the first answer, from either side. */
+  const takeAnswers = (ctx) => {
+    const file = ctx.sessionManager.getSessionFile();
+    if (typeof file !== "string" || file === "") return;
+    const sessionId = ctx.sessionManager.getSessionId();
+    for (const approval of approvals.values()) {
+      if (!approval.answerable) continue;
+      const choice = readAnswer(file, approval.approvalId, process.pid, sessionId);
+      if (choice === undefined) continue;
+      removeAnswer(file, approval.approvalId);
+      const answer = answerForChoice(approval.prompt, choice);
+      if (answer !== undefined) ctx.resolveToolApproval(approval.approvalId, answer);
+    }
+  };
+
+  // Only an interactive omp is a terminal the phone joins through herdr; a session the daemon runs asks the phone itself.
+  // An id that names no answer file (OMP's are UUIDs) cannot be answered from the phone, so it is not listed.
+  pi.on("tool_approval_requested", (event, ctx) => {
+    if (ctx.mode !== "tui" || typeof ctx.resolveToolApproval !== "function" || !isApprovalId(event.approvalId)) return;
+    approvals.set(event.approvalId, {
+      approvalId: event.approvalId,
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      ...(event.reason ? { reason: event.reason } : {}),
+      prompt: event.prompt,
+      answerable: event.answerable === true,
+      safetyChecks: event.safetyChecks === true,
+    });
+    publishApprovals(ctx);
+  });
+
+  pi.on("tool_approval_resolved", (event, ctx) => {
+    if (!approvals.delete(event.approvalId)) return;
+    const file = ctx.sessionManager.getSessionFile();
+    if (typeof file === "string" && file !== "") removeAnswer(file, event.approvalId);
+    publishApprovals(ctx);
+  });
 
   pi.on("session_start", (_event, ctx) => {
     if (watching !== undefined) ctx.clearTimer(watching);
+    // Another session now: the approvals listed for the last one closed with it.
+    approvals.clear();
+    publishApprovals(ctx);
     watching = ctx.setInterval(async () => {
       if (leaving) return;
       const file = ctx.sessionManager.getSessionFile();
+      if (approvals.size > 0) takeAnswers(ctx);
       const request = takeoverRequest(file, ctx.sessionManager.getSessionId());
       if (request === undefined) return;
       leaving = true;
