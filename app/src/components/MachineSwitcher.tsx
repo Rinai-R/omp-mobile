@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { summaryOf, type Probe } from "../probe";
-import { MONO, useColors, useStyles, type Palette } from "../theme";
+import { SANS, useColors, useStyles, type Palette } from "../theme";
 import { displayName, machineLabel } from "../machines";
 import type { Machine } from "../types";
 import { t } from "../i18n/index.ts";
@@ -82,6 +82,6 @@ export function MachineSwitcher({ visible, machines, current, probes, onProbe, o
 function createStyles(c: Palette) {
   return {
     detailRow: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 },
-    detail: { flexShrink: 1, fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.fgMuted },
+    detail: { flexShrink: 1, fontFamily: SANS, fontSize: 12.5, lineHeight: 17, color: c.fgMuted },
   } as const;
 }

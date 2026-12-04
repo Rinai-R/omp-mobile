@@ -28,7 +28,9 @@ import { ApprovalSheet } from "../components/ApprovalSheet";
 import { GradientDot, LiveDot, PulseDot, Spinner } from "../components/brand";
 import { EmptyHero } from "../components/EmptyHero";
 import { Composer } from "../components/Composer";
-import { Glass } from "../components/Glass";
+import { GLASS_BUTTON, GlassButton, GlassPanel, GlassPressable, ScrollEdge } from "../components/Glass";
+import { markSeen } from "../sessionMarks";
+import { GlassTarget } from "../../modules/omp-glass/src";
 import { BackGlyph, ChevronDownGlyph, CopyGlyph, FileGlyph, ForkGlyph, WarningGlyph } from "../components/icons";
 import { FileLinksContext, SessionFilesSheet, useSessionFiles } from "../components/FileCards";
 import { ModelSheet } from "../components/ModelSheet";
@@ -84,6 +86,13 @@ const UNREACHABLE_AFTER_MS = 5_000;
 const NEAR_BOTTOM = 160;
 /** How long a reopened chat waits for enough of its transcript to put the reader back where they were. */
 const RESTORE_WITHIN_MS = 2_500;
+/** The composer's gap to the screen's sides and the home indicator. */
+const DOCK_SIDE = 12;
+const DOCK_GAP = 6;
+/** How far past the header and the composer the page keeps dissolving into the screen's edges. */
+const EDGE_RUN = 28;
+/** The jump-to-newest button's height. */
+const JUMP = 40;
 
 /**
  * Where each chat was left, for this run of the app: the distance from its newest end (the
@@ -116,10 +125,17 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const colors = useColors();
   const styles = useStyles(createStyles);
   const insets = useSafeAreaInsets();
+  // Opened, and again on leaving: what it did while on screen is not news in the list ("done").
+  useEffect(() => {
+    void markSeen(machine.id, initialSession);
+    return () => void markSeen(machine.id, initialSession);
+  }, [initialSession, machine.id]);
   const reduced = useReducedMotion();
   const pillIn = useMemo(() => popIn(reduced), [reduced]);
   const pillOut = useMemo(() => popOut(reduced), [reduced]);
   const listRef = useRef<FlatList<Row>>(null);
+  /** The transcript as the header's and composer's glass show it. */
+  const transcriptGlass = useRef<View>(null);
   const composerInput = useRef<TextInput>(null);
   const flight = useSendFlight();
   const socketRef = useRef<SessionSocket | null>(null);
@@ -1028,7 +1044,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         keyboardVerticalOffset={-insets.bottom}
       >
         <View style={styles.stage}>
-        <View style={StyleSheet.absoluteFill}>
+        <GlassTarget ref={transcriptGlass} style={StyleSheet.absoluteFill}>
           <TranscriptFolds onShift={shift} onMessageAction={canFork ? openMessageAction : undefined} flight={flight} live={live.current}>
           <Reanimated.FlatList
             ref={listRef}
@@ -1066,45 +1082,46 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               <EmptyHero cwd={session.cwd} waiting={!connected} />
             </View>
           ) : null}
-          {away ? (
-            <AnimatedPressable
-              entering={pillIn}
-              exiting={pillOut}
-              onPress={jump}
-              style={[unseen > 0 ? styles.jump : styles.jumpRound, { bottom: bottomH + 12 }]}
-              accessibilityRole="button"
-              accessibilityLabel={unseen > 0 ? t("chat.unseen", { count: unseen }) : t("chat.jumpA11y")}
-            >
-              <ChevronDownGlyph size={15} color={colors.fgMuted} />
-              {unseen > 0 ? (
-                <Text style={styles.jumpText} maxFontSizeMultiplier={1.1}>
-                  {t("chat.unseen", { count: unseen })}
-                </Text>
-              ) : null}
-            </AnimatedPressable>
-          ) : null}
-        </View>
-        <Glass
-          edge="bottom"
-          under={oldestEdge}
-          style={{ paddingTop: insets.top }}
-          onLayout={(event) => setTopH(event.nativeEvent.layout.height)}
-        >
-        <View style={styles.header}>
-          <Pressable onPress={onBack} hitSlop={10} style={({ pressed }) => [styles.back, pressed && styles.titlePressed]} accessibilityRole="button" accessibilityLabel={t("common.back")}>
-            <BackGlyph size={24} color={colors.tint} />
-          </Pressable>
-          {canFiles ? <View style={styles.headerSpacer} /> : null}
-          <Pressable
-            onPress={onSwitch}
-            style={({ pressed }) => [styles.title, pressed && styles.titlePressed]}
+        </GlassTarget>
+        {/* No bars: the transcript dissolves into the screen's top and bottom, and the chrome floats on it. */}
+        <ScrollEdge edge="top" height={topH + EDGE_RUN} />
+        <ScrollEdge edge="bottom" height={bottomH + EDGE_RUN} />
+        {away ? (
+          <AnimatedPressable
+            entering={pillIn}
+            exiting={pillOut}
+            onPress={jump}
+            style={[styles.jump, { bottom: bottomH + 12 }]}
             accessibilityRole="button"
-            accessibilityLabel={t("chat.switchA11y", { title })}
-            hitSlop={4}
+            accessibilityLabel={unseen > 0 ? t("chat.unseen", { count: unseen }) : t("chat.jumpA11y")}
           >
-            <Text style={styles.titleText} numberOfLines={1}>
-              {title}
-            </Text>
+            <GlassPanel target={transcriptGlass} radius={JUMP / 2}>
+              <View style={unseen > 0 ? styles.jumpPill : styles.jumpRound}>
+                <ChevronDownGlyph size={15} color={colors.fgMuted} />
+                {unseen > 0 ? (
+                  <Text style={styles.jumpText} maxFontSizeMultiplier={1.1}>
+                    {t("chat.unseen", { count: unseen })}
+                  </Text>
+                ) : null}
+              </View>
+            </GlassPanel>
+          </AnimatedPressable>
+        ) : null}
+        <View style={{ paddingTop: insets.top }} onLayout={(event) => setTopH(event.nativeEvent.layout.height)}>
+        <View style={styles.header}>
+          <GlassButton target={transcriptGlass} onPress={onBack} label={t("common.back")}>
+            <BackGlyph size={22} color={colors.fg} />
+          </GlassButton>
+          {/* The title is the switcher: a capsule of glass that answers the touch, then the sessions open. */}
+          <GlassPressable radius={GLASS_BUTTON / 2} onPress={onSwitch} label={t("chat.switchA11y", { title })} style={styles.titleWrap}>
+          <GlassPanel target={transcriptGlass} radius={GLASS_BUTTON / 2}>
+          <View style={styles.title}>
+            <View style={styles.titleRow}>
+              <Text style={styles.titleText} numberOfLines={1}>
+                {title}
+              </Text>
+              <ChevronDownGlyph size={12} color={colors.fgFaint} />
+            </View>
             <View style={styles.subtitleRow} accessible accessibilityLabel={t("common.pair", { label: displayName(machine), value: t(`chat.status.${status}`) })}>
               {status === "working" ? (
                 <GradientDot size={6} />
@@ -1133,38 +1150,40 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
                         : `${folder} · ${model}`}
               </Text>
             </View>
-          </Pressable>
+          </View>
+          </GlassPanel>
+          </GlassPressable>
           {canFiles ? (
-            <Pressable
+            <GlassButton
+              target={transcriptGlass}
               onPress={() => {
                 sessionFiles.refresh();
                 setFilesOpen(true);
               }}
-              hitSlop={6}
-              style={({ pressed }) => [styles.headerFiles, pressed && styles.titlePressed]}
-              accessibilityRole="button"
-              accessibilityLabel={t("files.title")}
+              label={t("files.title")}
             >
-              <FileGlyph size={20} color={colors.tint} />
-            </Pressable>
-          ) : null}
-          <Pressable onPress={onSwitch} hitSlop={10} style={({ pressed }) => [styles.headerEnd, pressed && styles.titlePressed]} accessibilityRole="button" accessibilityLabel={t("chat.switchA11y", { title })}>
-            <ChevronDownGlyph size={22} color={colors.tint} />
-          </Pressable>
+              <FileGlyph size={19} color={colors.fg} />
+            </GlassButton>
+          ) : (
+            <View style={styles.headerSpacer} />
+          )}
         </View>
 
         {error !== null ? (
                 <Banner text={error} onPress={() => setError(null)} />
               ) : null}
         {status === "offline" ? (
-          <View style={styles.offline} accessibilityLiveRegion="polite">
-            <Text style={styles.offlineText}>
-              {rows.length > 0 ? t("chat.offlineSaved", { name: displayName(machine) }) : t("chat.offlineEmpty", { name: displayName(machine) })}
-            </Text>
-          </View>
+          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
+            <View style={styles.offline} accessibilityLiveRegion="polite">
+              <Text style={styles.offlineText}>
+                {rows.length > 0 ? t("chat.offlineSaved", { name: displayName(machine) }) : t("chat.offlineEmpty", { name: displayName(machine) })}
+              </Text>
+            </View>
+          </GlassPanel>
         ) : null}
 
         {failure !== null && offerTakeover ? (
+          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
           <View style={styles.failure}>
             <View style={styles.held}>
               <WarningGlyph size={18} color={colors.warn} />
@@ -1186,7 +1205,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               </Pressable>
             )}
           </View>
+          </GlassPanel>
         ) : failed !== null && failure !== null ? (
+          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
           <View style={styles.failure}>
             <WarningGlyph size={20} color={colors.warn} />
             <Text style={styles.failureTitle}>{failed.title}</Text>
@@ -1202,14 +1223,16 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               <Text style={styles.failureButtonText}>{t("common.tryAgain")}</Text>
             </Pressable>
           </View>
+          </GlassPanel>
         ) : null}
-        </Glass>
+        </View>
 
-        <Glass edge="top" under={newestEdge} onLayout={(event) => setBottomH(event.nativeEvent.layout.height)}>
+        {/* The composer floats over the transcript's end, in pieces of glass; the transcript runs on under it. */}
+        <View pointerEvents="box-none" style={[styles.dock, { paddingBottom: DOCK_GAP + insets.bottom }]} onLayout={(event) => setBottomH(event.nativeEvent.layout.height)}>
         {todoProgress(todos).total > 0 ? (
-          <View style={styles.todos}>
+          <GlassPanel target={transcriptGlass} radius={18}>
             <TodoPanel phases={todos} />
-          </View>
+          </GlassPanel>
         ) : null}
 
         <Composer
@@ -1230,10 +1253,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           contextPercent={contextPercent}
           queued={queuedElsewhere}
           onModel={openPicker}
-          bottomInset={insets.bottom}
           inputRef={composerInput}
+          glass={transcriptGlass}
         />
-        </Glass>
+        </View>
         </View>
       </KeyboardAvoidingView>
 
@@ -1352,57 +1375,41 @@ function keyOf(row: Row): string {
 }
 
 function createStyles(c: Palette) {
-  const jump = {
-    position: "absolute",
-    right: 16,
-    bottom: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    height: 36,
-    borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.borderStrong,
-    backgroundColor: c.raised,
-  } as const;
+  const jump = { position: "absolute", right: 14 } as const;
+  const jumpFace = { flexDirection: "row", alignItems: "center", height: JUMP } as const;
   return {
     root: { flex: 1, backgroundColor: c.bg },
     // The list fills the stage under both glass bars; the bars stay in flow at its two ends.
     stage: { flex: 1, justifyContent: "space-between" },
-    header: { height: 54, flexDirection: "row", alignItems: "center", paddingHorizontal: 6 },
-    back: { width: 48, height: 44, justifyContent: "center", paddingLeft: 4 },
-    headerEnd: { width: 48, height: 44, alignItems: "flex-end", justifyContent: "center", paddingRight: 8 },
-    headerFiles: { width: 40, height: 44, alignItems: "center", justifyContent: "center" },
-    headerSpacer: { width: 40 },
-    title: { flex: 1, minWidth: 0, alignItems: "center", paddingVertical: 4, gap: 1 },
+    dock: { paddingHorizontal: DOCK_SIDE, gap: 8 },
+    header: { height: 54, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, gap: 8 },
+    headerSpacer: { width: GLASS_BUTTON },
+    titleWrap: { flex: 1, minWidth: 0 },
+    title: { height: GLASS_BUTTON, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, gap: 0 },
+    titleRow: { flexDirection: "row", alignItems: "center", gap: 3, maxWidth: "100%" },
     titlePressed: { opacity: 0.6 },
-    titleText: { maxWidth: "100%", fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "600", letterSpacing: -0.3, color: c.fg, textAlign: "center" },
+    titleText: { flexShrink: 1, fontFamily: SANS, fontSize: 14.5, lineHeight: 19, fontWeight: "600", letterSpacing: -0.3, color: c.fg, textAlign: "center" },
     subtitleRow: { flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" },
     // Small text over glass: muted ink at 500, not the faint 400 the bare page could take.
     subtitle: { flexShrink: 1, fontFamily: SANS, fontSize: 11.5, lineHeight: 15, fontWeight: "500", color: c.fgMuted },
 
-    offline: {
-      paddingHorizontal: 16,
-      paddingVertical: 9,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: c.border,
-      backgroundColor: c.panel,
-    },
+    // Cards under the header (offline, held, failed) float on the transcript as glass.
+    card: { marginHorizontal: 12, marginTop: 6 },
+    offline: { paddingHorizontal: 16, paddingVertical: 10 },
     offlineText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
-    todos: { paddingTop: 8 },
     list: { paddingTop: 16, paddingBottom: 12 },
     listDim: { opacity: 0.5 },
     // The way back to the newest message: a small floating circle, a pill when it can say how many arrived.
-    jump: { ...jump, gap: 6, paddingLeft: 11, paddingRight: 14 },
-    jumpRound: { ...jump, width: 36, justifyContent: "center" },
+    jump,
+    jumpPill: { ...jumpFace, gap: 6, paddingLeft: 12, paddingRight: 15 },
+    jumpRound: { ...jumpFace, width: JUMP, justifyContent: "center" },
     jumpText: { fontFamily: SANS, fontSize: 12.5, lineHeight: 16, fontWeight: "500", color: c.fgMuted },
 
     failure: {
-      margin: 14,
       padding: 16,
       gap: 8,
       borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.dark ? "#f5a52455" : "#c77c0255",
+      // A warning's tint over the glass.
       backgroundColor: c.warnSoft,
     },
     failureTitle: { fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "600", color: c.fg, marginTop: 4 },

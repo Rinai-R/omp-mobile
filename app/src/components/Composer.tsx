@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import Reanimated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
@@ -7,14 +7,20 @@ import { QUICK, QUICK_CSS, popIn, popOut } from "../motion";
 import { levelLabel } from "../ompText";
 import { t } from "../i18n/index.ts";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
-import { BrandMark, GradientFill } from "./brand";
+import { BrandMark } from "./brand";
 import { CameraGlyph, CloseGlyph, ImageGlyph, PlusGlyph, SendGlyph, StopGlyph } from "./icons";
+import { GlassPanel } from "./Glass";
 import { PressableScale } from "./ui";
 
+/** The field's least height: one line, with `+` and send inside it. */
+const ROW = 48;
+
 /**
- * The message box: attached photos above the text, `+` for photos on its left,
- * send or stop on its right, and one quiet line of session facts under it
- * (model and thinking, context use, queued messages).
+ * The message box as separate pieces of the app's glass over `glass` (the
+ * transcript): two small chips of session facts (model and thinking, context
+ * use), then the field, one capsule holding `+` for photos, attached photos,
+ * the text and send or stop. Messages OMP holds for its next step
+ * sit on their own glass above.
  */
 export function Composer({
   draft,
@@ -34,8 +40,8 @@ export function Composer({
   contextPercent,
   queued,
   onModel,
-  bottomInset,
   inputRef,
+  glass,
 }: {
   draft: string;
   onChangeDraft: (text: string) => void;
@@ -58,13 +64,13 @@ export function Composer({
   /** Messages OMP holds for its next step (steers, then follow-ups), as sent. */
   queued: readonly string[];
   onModel: () => void;
-  bottomInset: number;
   /** The text field, measured on send so the message flies from where it was typed. */
   inputRef?: Ref<TextInput>;
+  /** What the glass shows: the transcript, a `GlassTarget` beside the composer. */
+  glass: RefObject<View | null>;
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
-  const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState(false);
   const hasContent = draft.trim() !== "" || attachments.length > 0;
   const mode: "send" | "stop" | "idle" = hasContent ? "send" : streaming ? "stop" : "idle";
@@ -89,50 +95,76 @@ export function Composer({
     onAttach(source);
   };
   return (
-    <View style={[styles.root, { paddingBottom: 8 + bottomInset }]}>
+    <View style={styles.root}>
       {queued.length > 0 ? (
-        <View style={styles.queue} accessibilityLabel={t("composer.queued", { count: queued.length })}>
-          {queued.slice(0, MAX_QUEUED).map((text, index) => (
-            <View key={index} style={styles.queueRow}>
+        <GlassPanel target={glass} radius={18}>
+          <View style={styles.queue} accessibilityLabel={t("composer.queued", { count: queued.length })}>
+            {queued.slice(0, MAX_QUEUED).map((text, index) => (
+              <View key={index} style={styles.queueRow}>
+                <Text style={styles.queueLabel} maxFontSizeMultiplier={1.2}>
+                  {t("composer.queuedLabel")}
+                </Text>
+                <Text style={styles.queueText} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+                  {text.replace(/\s+/g, " ").trim()}
+                </Text>
+              </View>
+            ))}
+            {queued.length > MAX_QUEUED ? (
               <Text style={styles.queueLabel} maxFontSizeMultiplier={1.2}>
-                {t("composer.queuedLabel")}
+                {t("composer.queuedMore", { count: queued.length - MAX_QUEUED })}
               </Text>
-              <Text style={styles.queueText} numberOfLines={1} maxFontSizeMultiplier={1.2}>
-                {text.replace(/\s+/g, " ").trim()}
+            ) : null}
+          </View>
+        </GlassPanel>
+      ) : null}
+      <View style={styles.meta}>
+        <PressableScale
+          onPress={onModel}
+          scale={0.94}
+          accessibilityRole="button"
+          accessibilityLabel={level !== undefined ? t("composer.modelLevelA11y", { model, level: levelLabel(level) }) : t("composer.modelA11y", { model })}
+          hitSlop={6}
+          style={styles.chipModel}
+        >
+          <GlassPanel target={glass} radius={CHIP / 2}>
+            <View style={styles.chip}>
+              <BrandMark size={10} />
+              <Text style={styles.chipStrong} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+                {model}
+              </Text>
+              {level !== undefined ? (
+                <Text style={styles.chipLevel} maxFontSizeMultiplier={1.2}>
+                  · {levelLabel(level)}
+                </Text>
+              ) : null}
+            </View>
+          </GlassPanel>
+        </PressableScale>
+        {contextPercent !== undefined ? (
+          <GlassPanel target={glass} radius={CHIP / 2}>
+            <View style={styles.chip} accessible accessibilityLabel={t("composer.contextA11y", { percent: Math.round(contextPercent) })}>
+              <Ring percent={contextPercent} />
+              <Text style={styles.chipText} maxFontSizeMultiplier={1.2}>
+                {Math.round(contextPercent)}%
               </Text>
             </View>
-          ))}
-          {queued.length > MAX_QUEUED ? (
-            <Text style={styles.queueLabel} maxFontSizeMultiplier={1.2}>
-              {t("composer.queuedMore", { count: queued.length - MAX_QUEUED })}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
+          </GlassPanel>
+        ) : null}
+      </View>
       <View>
       {menu ? (
         <Reanimated.View entering={menuIn} exiting={menuOut} style={styles.menu}>
-          <MenuItem icon={<ImageGlyph size={18} color={colors.fg} />} label={t("composer.library")} onPress={() => pick("library")} />
-          <View style={styles.menuDivider} />
-          <MenuItem icon={<CameraGlyph size={18} color={colors.fg} />} label={t("composer.camera")} onPress={() => pick("camera")} />
+          <GlassPanel target={glass} radius={radius.xl}>
+            <View style={styles.menuBody}>
+              <MenuItem icon={<ImageGlyph size={18} color={colors.fg} />} label={t("composer.library")} onPress={() => pick("library")} />
+              <View style={styles.menuDivider} />
+              <MenuItem icon={<CameraGlyph size={18} color={colors.fg} />} label={t("composer.camera")} onPress={() => pick("camera")} />
+            </View>
+          </GlassPanel>
         </Reanimated.View>
       ) : null}
       <View style={styles.row}>
-        <PressableScale
-          onPress={() => (canAttach ? setMenu((open) => !open) : onAttach("library"))}
-          disabled={readOnly}
-          style={styles.plus}
-          scale={0.94}
-          accessibilityRole="button"
-          accessibilityLabel={t("composer.attach")}
-          accessibilityState={{ expanded: menu }}
-        >
-          <Reanimated.View style={[styles.plusFill, menu && styles.plusFillOn]} />
-          <Reanimated.View style={[styles.plusGlyph, menu && styles.plusTurned]}>
-            <PlusGlyph size={18} color={menu ? colors.fgInverse : colors.fgMuted} />
-          </Reanimated.View>
-        </PressableScale>
-        <Reanimated.View style={[styles.box, focused && styles.boxFocused, readOnly && styles.boxOff]}>
+        <GlassPanel target={glass} radius={ROW / 2} style={[styles.field, readOnly && styles.off]}>
           {attachments.length > 0 ? (
             <View style={styles.attachments}>
               {attachments.map((item) => (
@@ -152,15 +184,28 @@ export function Composer({
             </View>
           ) : null}
           <View style={styles.inputRow}>
+            {/* `+` sits inside the field at its left, on the last line when the text grows. */}
+            <PressableScale
+              onPress={() => (canAttach ? setMenu((open) => !open) : onAttach("library"))}
+              disabled={readOnly}
+              scale={0.92}
+              hitSlop={6}
+              style={styles.plus}
+              accessibilityRole="button"
+              accessibilityLabel={t("composer.attach")}
+              accessibilityState={{ expanded: menu }}
+            >
+              {/* Open, the `+` is solid: the menu over it is what it holds. */}
+              <Reanimated.View style={[styles.plusFill, menu && styles.plusFillOn]} />
+              <Reanimated.View style={[styles.plusGlyph, menu && styles.plusTurned]}>
+                <PlusGlyph size={20} color={menu ? colors.fgInverse : colors.fg} />
+              </Reanimated.View>
+            </PressableScale>
             <TextInput
               ref={inputRef}
               value={draft}
               onChangeText={onChangeDraft}
-              onFocus={() => {
-                setFocused(true);
-                setMenu(false);
-              }}
-              onBlur={() => setFocused(false)}
+              onFocus={() => setMenu(false)}
               editable={!readOnly}
               placeholder={
                 readOnly
@@ -171,7 +216,7 @@ export function Composer({
                       ? t("composer.placeholder.steer")
                       : t("composer.placeholder")
               }
-              placeholderTextColor={colors.fgGhost}
+              placeholderTextColor={colors.fgFaint}
               selectionColor={colors.ring}
               cursorColor={colors.tint}
               multiline
@@ -187,9 +232,8 @@ export function Composer({
               scale={0.94}
             >
               {/* All three faces stay mounted and crossfade, so send ↔ stop morphs instead of swapping. */}
-              <Face active={mode === "send" && !disabled} reduced={reduced}>
-                <GradientFill />
-                <SendGlyph size={16} color="#FFFFFF" />
+              <Face active={mode === "send" && !disabled} reduced={reduced} style={styles.faceSend}>
+                <SendGlyph size={16} color={colors.bg} />
               </Face>
               <Face active={mode !== "stop" && disabled} reduced={reduced} style={styles.faceOff}>
                 <SendGlyph size={16} color={colors.fgGhost} />
@@ -199,36 +243,8 @@ export function Composer({
               </Face>
             </PressableScale>
           </View>
-        </Reanimated.View>
+        </GlassPanel>
       </View>
-      </View>
-      <View style={styles.meta}>
-        <PressableScale
-          onPress={onModel}
-          style={styles.chip}
-          pressedStyle={styles.chipPressed}
-          accessibilityRole="button"
-          accessibilityLabel={level !== undefined ? t("composer.modelLevelA11y", { model, level: levelLabel(level) }) : t("composer.modelA11y", { model })}
-          hitSlop={6}
-        >
-          <BrandMark size={10} />
-          <Text style={styles.chipStrong} numberOfLines={1} maxFontSizeMultiplier={1.2}>
-            {model}
-          </Text>
-          {level !== undefined ? (
-            <Text style={styles.chipLevel} maxFontSizeMultiplier={1.2}>
-              · {levelLabel(level)}
-            </Text>
-          ) : null}
-        </PressableScale>
-        {contextPercent !== undefined ? (
-          <View style={styles.chip} accessible accessibilityLabel={t("composer.contextA11y", { percent: Math.round(contextPercent) })}>
-            <Ring percent={contextPercent} />
-            <Text style={styles.chipText} maxFontSizeMultiplier={1.2}>
-              {Math.round(contextPercent)}%
-            </Text>
-          </View>
-        ) : null}
       </View>
     </View>
   );
@@ -294,7 +310,9 @@ function Ring({ percent }: { percent: number }): ReactNode {
 /** Queued messages listed above the field; more are counted. */
 const MAX_QUEUED = 3;
 
-const ACTION = 32;
+const ACTION = 36;
+/** A chip of session facts over the field: its least height. */
+const CHIP = 26;
 /** Six lines of 21 px text plus padding. */
 const INPUT_MAX = 21 * 6 + 16;
 
@@ -307,48 +325,34 @@ function createStyles(c: Palette) {
     alignItems: "center",
     justifyContent: "center",
   } as const;
-  const plus = { ...action, width: 34, height: 34, borderRadius: 17, marginBottom: 2 } as const;
   // State-driven changes with no finger on them: Reanimated CSS transitions, QUICK's curve and length.
   const quick = QUICK_CSS;
   const chip = {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    // Grows with the system font size; the model chip may take most of the row.
-    minHeight: 24,
-    paddingVertical: 2,
-    maxWidth: "78%",
-    paddingHorizontal: 6,
-    borderRadius: radius.pill,
+    // Grows with the system font size.
+    minHeight: CHIP,
+    paddingVertical: 3,
+    paddingHorizontal: 10,
   } as const;
-  const chipText = { fontFamily: SANS, fontSize: 12, lineHeight: 15, color: c.fgFaint } as const;
+  const chipText = { fontFamily: SANS, fontSize: 11.5, lineHeight: 15, fontWeight: "500", color: c.fgMuted } as const;
   return {
-    // Sits on the chat's glass bar: no fill of its own.
-    root: { paddingHorizontal: 10, paddingTop: 8 },
-    queue: { gap: 4, paddingHorizontal: 6, paddingBottom: 8 },
+    // Floats over the transcript's end: every piece is its own glass, nothing holds them.
+    root: { gap: 8 },
+    queue: { gap: 4, paddingHorizontal: 14, paddingVertical: 10 },
     queueRow: { flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
     queueLabel: { fontFamily: SANS, fontSize: 12, lineHeight: 17, fontWeight: "600", color: c.tint },
     queueText: { flex: 1, minWidth: 0, fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
     row: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
-    box: {
-      flex: 1,
-      borderRadius: 20,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.dark ? "#ffffff2a" : "#0000001f",
-      backgroundColor: c.dark ? "#ffffff08" : "#ffffff",
-      padding: 3,
-      gap: 6,
-      transitionProperty: ["borderColor", "opacity"],
-      ...quick,
-    },
-    boxFocused: { borderColor: c.dark ? "#ffffff48" : "#00000038" },
-    boxOff: { opacity: 0.5 },
-    inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
-    plus,
-    plusFill: { ...StyleSheet.absoluteFill, backgroundColor: c.search, transitionProperty: "backgroundColor", ...quick },
+    plus: { width: ACTION, height: ACTION, alignItems: "center", justifyContent: "center" },
+    plusFill: { ...StyleSheet.absoluteFill, borderRadius: ACTION / 2, backgroundColor: "transparent", transitionProperty: "backgroundColor", ...quick },
     plusFillOn: { backgroundColor: c.fg },
     plusGlyph: { transform: [{ rotate: "0deg" }], transitionProperty: "transform", ...quick },
     plusTurned: { transform: [{ rotate: "45deg" }] },
+    field: { flex: 1, minHeight: ROW, justifyContent: "center" },
+    off: { opacity: 0.5 },
+    inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 2, paddingHorizontal: 6, paddingVertical: 6 },
     input: {
       flex: 1,
       minHeight: ACTION,
@@ -364,7 +368,9 @@ function createStyles(c: Palette) {
     },
     action,
     face: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center" },
-    faceOff: { backgroundColor: c.well },
+    // Send is solid ink: black on a light page, white on a dark one.
+    faceSend: { backgroundColor: c.fg },
+    faceOff: { backgroundColor: c.search },
     faceStop: { backgroundColor: c.fab },
     attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 3, paddingTop: 3 },
     attachment: { width: 58, height: 58 },
@@ -388,27 +394,18 @@ function createStyles(c: Palette) {
       bottom: "100%",
       marginBottom: 8,
       minWidth: 200,
-      borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.borderStrong,
-      backgroundColor: c.overlay,
-      paddingVertical: 4,
       zIndex: 5,
       // Scales from its corner over the `+`, so it reads as coming out of the button.
       transformOrigin: "left bottom",
-      elevation: 12,
-      shadowColor: "#000",
-      shadowOpacity: 0.35,
-      shadowRadius: 20,
-      shadowOffset: { width: 0, height: 8 },
     },
+    menuBody: { paddingVertical: 4 },
     menuItem: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 46, paddingHorizontal: 16 },
     menuItemPressed: { backgroundColor: c.hover },
     menuText: { fontFamily: SANS, fontSize: 15, lineHeight: 20, color: c.fg },
     menuDivider: { height: StyleSheet.hairlineWidth, backgroundColor: c.border, marginHorizontal: 12 },
-    meta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, paddingTop: 6, paddingHorizontal: 38 },
+    meta: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingLeft: 4 },
+    chipModel: { flexShrink: 1, maxWidth: "70%" },
     chip,
-    chipPressed: { backgroundColor: c.hover },
     chipStrong: { ...chipText, flexShrink: 1, color: c.fgMuted },
     chipText,
     // The level never gives way to the model's name.

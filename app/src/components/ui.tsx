@@ -379,7 +379,7 @@ export function SectionHeader({ title, meta }: { title: string; meta?: string })
   const styles = useStyles(createStyles);
   return (
     <View style={styles.section}>
-      <Text style={styles.sectionText}>{title.toLocaleUpperCase()}</Text>
+      <Text style={styles.sectionText}>{title}</Text>
       {meta !== undefined ? <Text style={styles.sectionMeta}>{meta}</Text> : null}
     </View>
   );
@@ -697,9 +697,12 @@ export function SheetHost({
   sheet,
   modal = true,
   backdropLabel,
+  onBack,
   children,
 }: {
   sheet: SheetController;
+  /** The system back inside the sheet: a step back when it has one; omitted, back closes the sheet. */
+  onBack?: () => void;
   /** Off for a sheet drawn inside its screen (it covers that screen only). */
   modal?: boolean;
   backdropLabel: string;
@@ -729,7 +732,7 @@ export function SheetHost({
   );
   if (!modal) return body;
   return (
-    <Modal visible={sheet.mounted} transparent animationType="none" statusBarTranslucent onRequestClose={sheet.close}>
+    <Modal visible={sheet.mounted} transparent animationType="none" statusBarTranslucent onRequestClose={onBack ?? sheet.close}>
       {/* A Modal is its own native root on Android: gestures need their own root view in it. */}
       <GestureHandlerRootView style={styles.fill}>{body}</GestureHandlerRootView>
     </Modal>
@@ -839,12 +842,15 @@ export function Sheet({
   visible,
   title,
   onClose,
+  onBack,
   children,
   scroll = true,
 }: {
   visible: boolean;
   title: string;
   onClose: () => void;
+  /** The system back: one step back in a sheet with steps; omitted, back closes it. */
+  onBack?: () => void;
   children: ReactNode;
   /** Scroll the content when it outgrows the sheet (the keyboard is up); off for content that scrolls itself (use SheetScrollView). */
   scroll?: boolean;
@@ -858,7 +864,7 @@ export function Sheet({
   const shown = useRef({ title, children });
   if (visible) shown.current = { title, children };
   return (
-    <SheetHost sheet={sheet} backdropLabel={t("common.close")}>
+    <SheetHost sheet={sheet} backdropLabel={t("common.close")} onBack={onBack}>
       <SheetSurface style={[styles.sheet, { paddingBottom: 20 + insets.bottom, maxHeight: height - insets.top - 12 }]} skirt={colors.overlay}>
         <SheetGrab style={styles.sheetGrabArea}>
           <View style={styles.grab} />
@@ -1004,12 +1010,8 @@ function createStyles(c: Palette) {
   const chipText = { flexShrink: 1, fontFamily: MONO, fontSize: 11, lineHeight: 14, color: c.fgMuted } as const;
   return {
     primary: { ...button, backgroundColor: c.fg },
-    secondary: {
-      ...button,
-      backgroundColor: c.well,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-    },
+    // The system fill, as the search field and Add computer: it reads on a card and on a sheet, light or dark, with no outline.
+    secondary: { ...button, backgroundColor: c.search },
     danger: {
       ...button,
       backgroundColor: c.errSoft,
@@ -1061,15 +1063,17 @@ function createStyles(c: Palette) {
     headerSubtitle: { fontFamily: MONO, fontSize: 11, lineHeight: 15, color: c.fgFaint },
     headerRight: { flexDirection: "row", alignItems: "center" },
 
-    section: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 22, paddingBottom: 7, paddingHorizontal: 16 },
+    section: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 24, paddingBottom: 8, paddingHorizontal: 4 },
     // No letter spacing and no textTransform: Android clips the last glyph of such labels.
-    sectionText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "400", color: c.fgFaint },
+    sectionText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "600", color: c.fgMuted },
     sectionMeta: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgFaint },
-    group: { borderRadius: 14, overflow: "hidden", backgroundColor: c.group },
+    // A settings group: a card of 16, a hairline edge, no shadow.
+    group: { borderRadius: 16, overflow: "hidden", backgroundColor: c.group, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder },
     row,
     rowDivided: { ...row, ...divider },
     pressed: { backgroundColor: c.hover },
-    tile: { width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: c.tile },
+    // Icons and avatars stand on the row itself: no tinted tile behind them.
+    tile: { minWidth: 24, minHeight: 24, alignItems: "center", justifyContent: "center" },
     rowText: { flex: 1, minWidth: 0, gap: 3 },
     rowTitle,
     rowTitleDim: { ...rowTitle, color: c.fgMuted },

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AppState, StyleSheet, Text, View } from "react-native";
 import { SEARCH_FEATURE, daemonFeatures, knownFeatures, listSessions, searchSessions } from "../api";
-import { age, folderOf, type SessionGroup } from "../sessionGroups";
+import { age, folderOf, isDone, type Marks, type SessionGroup } from "../sessionGroups";
 import { SANS, useColors, useStyles, type Palette } from "../theme";
 import { heldDetail } from "../takeover";
 import { syncSessions } from "../sync";
 import { loadSessionList, saveSessionList } from "../transcripts";
 import type { Machine, SearchResult, SessionSummary } from "../types";
 import { t } from "../i18n/index.ts";
-import { ShimmerText, Spinner } from "./brand";
-import { ChevronGlyph } from "./icons";
+import { Spinner } from "./brand";
+import { CheckGlyph, PinGlyph } from "./icons";
 import { PressableScale } from "./ui";
 
 /**
@@ -160,6 +160,8 @@ export function SessionRow({
   session,
   current = false,
   busy = false,
+  done = false,
+  pinned = false,
   snippet,
   onPress,
   onLongPress,
@@ -168,7 +170,11 @@ export function SessionRow({
   current?: boolean;
   /** The session is being opened: a spinner replaces its age. */
   busy?: boolean;
-  /** A search's line from the message that matched, under the detail. */
+  /** It stopped after working since it was last looked at: a check until it is opened. */
+  done?: boolean;
+  /** Pinned to the top of the list: a pin at the end of the row. */
+  pinned?: boolean;
+  /** A search's line from the message that matched, under the title. */
   snippet?: string;
   onPress: (session: SessionSummary) => void;
   onLongPress?: (session: SessionSummary) => void;
@@ -179,67 +185,92 @@ export function SessionRow({
   const waiting = (session.waiting ?? 0) > 0;
   const locked = session.openElsewhere === true;
   const when = age(session.updatedAt);
-  // A waiting session says so in its group and its badge; its detail stays the folder and the model.
-  const detail = [folderOf(session.cwd), session.via === "herdr" ? t("session.viaHerdr") : undefined, locked ? heldDetail(session.owner) : when].filter(Boolean).join(" · ");
   return (
     <PressableScale
       onPress={() => onPress(session)}
       onLongPress={onLongPress === undefined ? undefined : () => onLongPress(session)}
-      // A full-width row only gives a little: more would open gaps at the group's edges.
       scale={0.985}
       style={[styles.row, current && styles.rowCurrent]}
       pressedStyle={styles.rowPressed}
       accessibilityRole="button"
       accessibilityLabel={t("common.pair", {
         label: session.title,
-        value: running ? t("session.running") : waiting ? t("session.waiting") : locked ? t("session.inTerminal") : when,
+        value: [
+          running ? t("session.running") : waiting ? t("session.waiting") : locked ? heldDetail(session.owner) : when,
+          folderOf(session.cwd),
+          session.via === "herdr" ? t("session.viaHerdr") : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       })}
       accessibilityState={{ selected: current }}
     >
+      {/* Every title starts at the same line: the state, when there is one, leads the second line as a coloured dot and word. */}
       <View style={styles.text}>
-        <Text style={locked ? styles.titleDim : styles.title} numberOfLines={1}>
+        <Text style={styles.title} numberOfLines={1}>
           {session.title}
         </Text>
-        {running && !waiting ? (
-          <ShimmerText text={`${t("session.working")} · ${folderOf(session.cwd)}`} style={styles.detail} />
-        ) : (
+        <View style={styles.detailRow}>
+          {busy ? (
+            <Spinner size={11} color={colors.fgMuted} />
+          ) : waiting ? (
+            <State dot={colors.warn} label={t("session.waitingTag")} />
+          ) : running ? (
+            <State dot={colors.accentV} label={t("session.working")} />
+          ) : done ? (
+            <State check={colors.ok} label={t("session.done")} />
+          ) : null}
           <Text style={styles.detail} numberOfLines={1}>
-            {detail}
+            {(busy || waiting || running || done ? "· " : "") +
+              [
+                folderOf(session.cwd),
+                running ? undefined : when,
+                locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
+                session.via === "herdr" ? t("session.viaHerdr") : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
           </Text>
-        )}
+        </View>
         {snippet !== undefined ? (
           <Text style={styles.snippet} numberOfLines={2}>
             {snippet}
           </Text>
         ) : null}
       </View>
-      <View style={styles.trailing}>
-        {busy ? (
-          <Spinner size={12} />
-        ) : waiting ? (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{session.waiting}</Text>
-          </View>
-        ) : null}
-        <ChevronGlyph size={15} color={colors.fgGhost} />
-      </View>
+      {pinned ? <PinGlyph size={14} color={colors.fgFaint} /> : null}
     </PressableScale>
   );
 }
 
-/** Groups as labelled cards; `flat` drops the cards for use inside a sheet. */
+/** A session's state at the head of its second line: a dot (or a check) and its word, in the state's colour. */
+function State({ dot, check, label }: { dot?: string; check?: string; label: string }): ReactNode {
+  const styles = useStyles(createStyles);
+  const color = dot ?? check ?? "";
+  return (
+    <View style={styles.state}>
+      {check !== undefined ? <CheckGlyph size={12} color={check} /> : <View style={[styles.stateDot, { backgroundColor: dot }]} />}
+      <Text style={[styles.stateText, { color }]} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+/** Groups (what needs you, pinned, running, done, today, earlier), each a label over a card of two-line rows, as Settings groups its rows. */
 export function SessionGroups({
   groups,
+  marks,
   currentId,
   busyId,
-  flat = false,
   onPress,
   onLongPress,
 }: {
   groups: readonly SessionGroup[];
+  /** The pinned and the last seen times, so rows can say done and pinned. */
+  marks?: Marks;
   currentId?: string;
   busyId?: string | null;
-  flat?: boolean;
   onPress: (session: SessionSummary) => void;
   onLongPress?: (session: SessionSummary) => void;
 }): ReactNode {
@@ -247,24 +278,30 @@ export function SessionGroups({
   return (
     <>
       {groups.map((group) => (
-        <View key={group.key}>
+        <View key={group.key} style={styles.group}>
           <View style={styles.label}>
-            <Text style={group.key === "waiting" ? styles.labelAccent : styles.labelText}>{group.title.toLocaleUpperCase()}</Text>
-            {group.sessions.length > 1 ? <Text style={styles.labelCount}>{group.sessions.length}</Text> : null}
+            <Text
+              style={
+                group.key === "waiting" ? styles.labelAccent : group.key === "running" ? styles.labelLive : group.key === "done" ? styles.labelDone : styles.labelText
+              }
+            >{group.title}</Text>
+            <Text style={styles.labelCount}>{group.sessions.length}</Text>
           </View>
-          <View style={flat ? undefined : styles.card}>
-            {group.sessions.map((session, index) => (
-              <View key={session.id}>
-                {index > 0 ? <View style={styles.divider} /> : null}
-                <SessionRow
-                  session={session}
-                  current={session.id === currentId}
-                  busy={session.id === busyId}
-                  onPress={onPress}
-                  onLongPress={onLongPress}
-                />
-              </View>
-            ))}
+          <View style={styles.card}>
+          {group.sessions.map((session, index) => (
+            <View key={session.id}>
+            {index > 0 ? <View style={styles.divider} /> : null}
+            <SessionRow
+              session={session}
+              current={session.id === currentId}
+              busy={session.id === busyId}
+              done={marks !== undefined && isDone(session, marks.seen)}
+              pinned={marks?.pinned.has(session.id) === true}
+              onPress={onPress}
+              onLongPress={onLongPress}
+            />
+            </View>
+          ))}
           </View>
         </View>
       ))}
@@ -302,26 +339,30 @@ export function SearchResults({
 }
 
 function createStyles(c: Palette) {
-  const title = { fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "400", letterSpacing: -0.3, color: c.fg } as const;
-  // Uppercased in JS and without letter spacing: Android clips the last glyph of such labels otherwise.
-  const label = { fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "400", color: c.fgFaint } as const;
+  const title = { fontFamily: SANS, fontSize: 16, lineHeight: 22, fontWeight: "500", letterSpacing: -0.2, color: c.fg } as const;
+  const label = { fontFamily: SANS, fontSize: 13.5, lineHeight: 18, fontWeight: "600", color: c.fgMuted } as const;
   return {
-    row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 58, paddingVertical: 10, paddingLeft: 16, paddingRight: 12 },
+    // Two lines, 64 tall: the title over "state · folder · time"; every title starts at the same line.
+    row: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 64, paddingVertical: 10, paddingHorizontal: 14 },
     rowCurrent: { backgroundColor: c.selected },
     rowPressed: { backgroundColor: c.hover },
-    text: { flex: 1, minWidth: 0, gap: 2 },
+    text: { flex: 1, minWidth: 0, gap: 3 },
     title,
-    titleDim: { ...title, color: c.fgFaint },
-    detail: { fontFamily: SANS, fontSize: 13, lineHeight: 17, color: c.fgFaint },
+    detailRow: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0, marginTop: 1 },
+    state: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 },
+    stateDot: { width: 7, height: 7, borderRadius: 3.5 },
+    stateText: { fontFamily: SANS, fontSize: 13.5, lineHeight: 18, fontWeight: "600" },
+    detail: { flexShrink: 1, fontFamily: SANS, fontSize: 13.5, lineHeight: 18, color: c.fgFaint },
     snippet: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
-    trailing: { flexDirection: "row", alignItems: "center", gap: 8 },
-    badge: { minWidth: 22, height: 22, paddingHorizontal: 6, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: c.badge },
-    badgeText: { fontFamily: SANS, fontSize: 13, lineHeight: 16, fontWeight: "600", color: "#ffffff" },
-    label: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 16, paddingBottom: 7, paddingHorizontal: 32 },
+    group: { marginHorizontal: 16, marginBottom: 20 },
+    // The same card as a Settings group: solid, a hairline, rows split by inset hairlines.
+    card: { borderRadius: 16, overflow: "hidden", backgroundColor: c.group, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder },
+    divider: { height: StyleSheet.hairlineWidth, marginLeft: 14, backgroundColor: c.separator },
+    label: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingHorizontal: 4 },
     labelText: label,
-    labelAccent: { ...label, color: c.sysOrange },
-    labelCount: label,
-    card: { marginHorizontal: 16, borderRadius: 14, backgroundColor: c.group, overflow: "hidden" },
-    divider: { height: StyleSheet.hairlineWidth, backgroundColor: c.separator, marginLeft: 16 },
+    labelAccent: { ...label, color: c.warn },
+    labelLive: { ...label, color: c.accentV },
+    labelDone: { ...label, color: c.ok },
+    labelCount: { ...label, fontWeight: "400", color: c.fgFaint },
   } as const;
 }

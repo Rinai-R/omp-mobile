@@ -10,29 +10,50 @@ import { Easing, useColorScheme, type ColorSchemeName } from "react-native";
  * sparingly; `accent` is the solid magenta. `codeBg`, `codeHead` and
  * `inlineCode` tint code in replies: a block, its header, a span in prose.
  *
- * The iOS-flavoured layer on top: `group` rows on `bg` with `separator`
+ * The layer on top: `group` rows on `bg` with `separator`
  * hairlines, `tint` for links and the back button, `search`/`segment` fills,
- * the user's bubble gradient (`userA` → `userB`), the hairline of tool
+ * the user's bubble (`userBubble`, text `fgOnUser`), the hairline of tool
  * `card`s (`bubbleBorder`) with violet `tile`s, the approval widget gradient
  * (`widgetA` → `widgetB` → `widgetC`), the New button (`fab`), and the system
  * colours (`sysRed`, `sysGreen`, `sysBlue`, `sysOrange`, `sysYellow`).
- * Chrome over scrolling content (`glass`) is opaque and the page's own colour:
- * the bar is the page, and only a `glassEdge` hairline marks where content
- * runs on under it. Anything translucent there shows text through as noise.
+ * Chrome has no bars: content dissolves into the screen's top and bottom
+ * (`ScrollEdge`, into `bg`) and the navigation layer floats on it as pieces
+ * of one glass (`Glass.tsx`); content (lists, cards, settings) stays solid.
+ * Over the native lens the glass is a thin veil (`capsuleClear`, thin enough
+ * for colour to show through), over a blur alone `capsuleThin`, with neither
+ * an almost opaque tint (`capsule`). The native lens strokes its own rim
+ * light (`glassRim`, `lensRim` for a chosen tab's lens); without it an SVG
+ * rim stands in (`capsuleRim` top, `capsuleRimLow` bottom; stops take colour
+ * and opacity apart). `lens` tints a chosen tab's lens, `capsuleShadow` lifts
+ * glass off the page and `capsuleBorder` keeps its outline where the rim
+ * light is lost on a light page; touched glass lights up with `glassGlow`.
+ * The content layer's controls are solid: a segment's pill (`segment`) and a
+ * toggle's thumb stand off their track with `knobShadow`.
  */
 export function palette(scheme: ColorSchemeName) {
   return scheme === "light"
     ? {
         dark: false,
         bg: "#f2f2f7",
-        glass: "#f2f2f7",
-        glassEdge: "#00000026",
+        capsule: "#fbfbfdeb",
+        capsuleThin: "#ffffff99",
+        capsuleClear: "#ffffff52",
+        capsuleRim: { color: "#ffffff", opacity: 0.9 },
+        capsuleRimLow: { color: "#000000", opacity: 0.07 },
+        glassRim: "#ffffffe6",
+        lensRim: "#ffffffff",
+        capsuleShadow: "0px 8px 24px 0px rgba(0, 0, 0, 0.12)",
+        lens: "#0000000d",
+        capsuleBorder: "#00000014",
+        glassGlow: "#ffffff73",
+        knobShadow: "0px 1px 4px 0px rgba(0, 0, 0, 0.12)",
         panel: "#ffffff",
         raised: "#ffffff",
         inset: "#f3f3f5",
         overlay: "#ffffff",
         well: "#f0f0f2",
-        userBubble: "#eaedfa",
+        userBubble: "#3a3a3c",
+        fgOnUser: "#ffffff",
         codeBg: "#ffffff",
         codeHead: "#ebebef",
         inlineCode: "#00000009",
@@ -69,9 +90,6 @@ export function palette(scheme: ColorSchemeName) {
         tint: "#9b3fd1",
         search: "#7676801f",
         segment: "#ffffff",
-        userA: "#f8e1f3",
-        userB: "#e0e6fb",
-        userBorder: "#0000000a",
         bubbleBorder: "#0000000d",
         card: "#ffffff",
         tile: "#7a45e01a",
@@ -94,14 +112,25 @@ export function palette(scheme: ColorSchemeName) {
     : {
         dark: true,
         bg: "#000000",
-        glass: "#000000",
-        glassEdge: "#ffffff1f",
+        capsule: "#1c1c1ee6",
+        capsuleThin: "#2c2c2e80",
+        capsuleClear: "#2c2c2e4d",
+        capsuleRim: { color: "#ffffff", opacity: 0.22 },
+        capsuleRimLow: { color: "#ffffff", opacity: 0.05 },
+        glassRim: "#ffffff2e",
+        lensRim: "#ffffff52",
+        capsuleShadow: "0px 8px 28px 0px rgba(0, 0, 0, 0.55)",
+        lens: "#ffffff1f",
+        capsuleBorder: "#ffffff14",
+        glassGlow: "#ffffff26",
+        knobShadow: "0px 1px 4px 0px rgba(0, 0, 0, 0.4)",
         panel: "#0a0a0c",
         raised: "#121215",
         inset: "#060607",
         overlay: "#0f0f12",
         well: "#1a1a1f",
-        userBubble: "#1f1f25",
+        userBubble: "#3a3a3c",
+        fgOnUser: "#ffffff",
         codeBg: "#111114",
         codeHead: "#16161b",
         inlineCode: "#ffffff10",
@@ -138,9 +167,6 @@ export function palette(scheme: ColorSchemeName) {
         tint: "#e08dff",
         search: "#ffffff14",
         segment: "#636366",
-        userA: "#3a1d4a",
-        userB: "#1a2448",
-        userBorder: "#ffffff1f",
         bubbleBorder: "#ffffff12",
         card: "#ffffff08",
         tile: "#8b5cf622",
@@ -211,13 +237,13 @@ export const EASE_OUT = Easing.bezier(0.16, 1, 0.3, 1);
 export const GRADIENT = { x1: "0", y1: "0", x2: "1", y2: "1" } as const;
 
 export const type = {
-  /** A root tab's large title, iOS's 34/41: it collapses into `inlineTitle` on the glass bar as the page scrolls. */
-  largeTitle: { fontFamily: SANS, fontSize: 34, lineHeight: 41, fontWeight: "600" as const, letterSpacing: -0.9 },
+  /** A root tab's page title (26/32): it collapses into `inlineTitle` on the glass bar as the page scrolls. */
+  largeTitle: { fontFamily: SANS, fontSize: 26, lineHeight: 32, fontWeight: "600" as const, letterSpacing: -0.7 },
   inlineTitle: { fontFamily: SANS, fontSize: 17, lineHeight: 22, fontWeight: "600" as const, letterSpacing: -0.4 },
   display: { fontFamily: SANS, fontSize: 28, lineHeight: 34, fontWeight: "600" as const, letterSpacing: -0.8 },
   title: { fontFamily: SANS, fontSize: 20, lineHeight: 26, fontWeight: "600" as const, letterSpacing: -0.4 },
   heading: { fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "600" as const, letterSpacing: -0.2 },
-  body: { fontFamily: SANS, fontSize: 15, lineHeight: 23, fontWeight: "400" as const },
+  body: { fontFamily: SANS, fontSize: 15, lineHeight: 22, fontWeight: "400" as const },
   bodyMedium: { fontFamily: SANS, fontSize: 15, lineHeight: 21, fontWeight: "500" as const },
   small: { fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "400" as const },
   /** Metadata: paths, models, times. */

@@ -53,15 +53,21 @@ export function CloseGlyph({ size = 18, color }: GlyphProps): ReactNode {
   );
 }
 
-export function SettingsGlyph({ size = 22, color }: GlyphProps): ReactNode {
+const GEAR =
+  "M10.3 3.6a1.7 1.7 0 0 1 3.4 0l.1.6a1.7 1.7 0 0 0 2.5 1l.5-.3a1.7 1.7 0 0 1 2.4 2.4l-.3.5a1.7 1.7 0 0 0 1 2.5l.6.1a1.7 1.7 0 0 1 0 3.4l-.6.1a1.7 1.7 0 0 0-1 2.5l.3.5a1.7 1.7 0 0 1-2.4 2.4l-.5-.3a1.7 1.7 0 0 0-2.5 1l-.1.6a1.7 1.7 0 0 1-3.4 0l-.1-.6a1.7 1.7 0 0 0-2.5-1l-.5.3a1.7 1.7 0 0 1-2.4-2.4l.3-.5a1.7 1.7 0 0 0-1-2.5l-.6-.1a1.7 1.7 0 0 1 0-3.4l.6-.1a1.7 1.7 0 0 0 1-2.5l-.3-.5a1.7 1.7 0 0 1 2.4-2.4l.5.3a1.7 1.7 0 0 0 2.5-1l.1-.6Z";
+
+/** `filled`: the solid form a selected tab shows. */
+export function SettingsGlyph({ size = 22, color, filled = false }: GlyphProps & { filled?: boolean }): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M10.3 3.6a1.7 1.7 0 0 1 3.4 0l.1.6a1.7 1.7 0 0 0 2.5 1l.5-.3a1.7 1.7 0 0 1 2.4 2.4l-.3.5a1.7 1.7 0 0 0 1 2.5l.6.1a1.7 1.7 0 0 1 0 3.4l-.6.1a1.7 1.7 0 0 0-1 2.5l.3.5a1.7 1.7 0 0 1-2.4 2.4l-.5-.3a1.7 1.7 0 0 0-2.5 1l-.1.6a1.7 1.7 0 0 1-3.4 0l-.1-.6a1.7 1.7 0 0 0-2.5-1l-.5.3a1.7 1.7 0 0 1-2.4-2.4l.3-.5a1.7 1.7 0 0 0-1-2.5l-.6-.1a1.7 1.7 0 0 1 0-3.4l.6-.1a1.7 1.7 0 0 0 1-2.5l-.3-.5a1.7 1.7 0 0 1 2.4-2.4l.5.3a1.7 1.7 0 0 0 2.5-1l.1-.6Z"
-        stroke={color}
-        {...STROKE}
-      />
-      <Circle cx={12} cy={12} r={3} stroke={color} strokeWidth={1.6} />
+      {filled ? (
+        <Path d={`${GEAR}M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z`} fill={color} fillRule="evenodd" stroke={color} {...STROKE} />
+      ) : (
+        <>
+          <Path d={GEAR} stroke={color} {...STROKE} />
+          <Circle cx={12} cy={12} r={3} stroke={color} strokeWidth={1.6} />
+        </>
+      )}
     </Svg>
   );
 }
@@ -95,21 +101,22 @@ export function ToolGlyph({ size = 16, color }: GlyphProps): ReactNode {
   );
 }
 
-export function ComputerGlyph({ size = 20, color }: GlyphProps): ReactNode {
+export function ComputerGlyph({ size = 20, color, filled = false }: GlyphProps & { filled?: boolean }): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 20 20" fill="none">
-      <Rect x={2.5} y={3.5} width={15} height={10} rx={2} stroke={color} strokeWidth={1.5} />
+      <Rect x={2.5} y={3.5} width={15} height={10} rx={2} stroke={color} strokeWidth={1.5} fill={filled ? color : "none"} />
       <Path d="M7 16.5h6M10 13.5v3" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
     </Svg>
   );
 }
 
-export function ChatGlyph({ size = 20, color }: GlyphProps): ReactNode {
+export function ChatGlyph({ size = 20, color, filled = false }: GlyphProps & { filled?: boolean }): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 20 20" fill="none">
       <Path
         d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-4 3v-3H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5Z"
         stroke={color}
+        fill={filled ? color : "none"}
         {...STROKE}
         strokeWidth={1.5}
       />
@@ -322,6 +329,31 @@ export function ChevronUpGlyph({ size = 16, color }: GlyphProps): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 16 16" fill="none">
       <Path d="M3.5 10L8 5.5 12.5 10" stroke={color} {...STROKE} strokeWidth={1.5} />
+    </Svg>
+  );
+}
+
+/** Two arrows chasing round: check again. */
+export function RefreshGlyph({ size = 20, color }: GlyphProps): ReactNode {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <Path d="M16 10a6 6 0 0 1-10.4 4.1M4 10a6 6 0 0 1 10.4-4.1" stroke={color} {...STROKE} strokeWidth={1.5} />
+      <Path d="M14.5 2.8v3.3h-3.3M5.5 17.2v-3.3h3.3" stroke={color} {...STROKE} strokeWidth={1.5} />
+    </Svg>
+  );
+}
+
+/** A pushpin (Lucide's `pin`, ISC): pinned to the top. */
+export function PinGlyph({ size = 16, color }: GlyphProps): ReactNode {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 17v5" stroke={color} {...STROKE} strokeWidth={1.8} />
+      <Path
+        d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+        stroke={color}
+        {...STROKE}
+        strokeWidth={1.8}
+      />
     </Svg>
   );
 }

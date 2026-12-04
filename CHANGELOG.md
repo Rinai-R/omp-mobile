@@ -4,6 +4,26 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- A new look. Floating chrome is liquid glass on Android 12 and later (blur, saturation, and on Android 13+ a refracting rim): the tab bar, the chat's header and composer, the page bars and the New session button. Lists, cards and settings stay solid. The tab bar has icons only; its lens follows the finger and the tab it is let go over is chosen.
+- The three tabs are one strip: a tab slides there, and a sideways drag moves between them. Each tab keeps its scroll.
+- Sessions are grouped by state: waiting for you, pinned, running, done (stopped since you last looked), today, earlier. Long-press a session to pin it. Each row's second line leads with its state; every title starts at the same line.
+- Computers is a list: tapping one makes it the computer the Sessions tab shows, without leaving the page.
+- The home's computer, search and session filter scroll away with the list.
+- Smoother: nothing redraws while the phone sits still (running sessions no longer loop an animation in the list), pages off screen pause their animations, and a tab switch starts its slide before the new tab renders.
+- Switching language re-renders in place instead of rebuilding the app: no blank page, scroll and drafts kept.
+- The phone's back button steps back through Add computer instead of closing it.
+
+### 中文
+
+- 全新外观。Android 12 及以上，浮在内容上的部分是液态玻璃（模糊、饱和，Android 13+ 边缘折射）：底栏、对话页顶部和输入框、页面顶栏、新建会话按钮。列表、卡片和设置保持实色。底栏只有图标，选中块可以按住拖动，松手停在哪个 tab 就切到哪个。
+- 三个 tab 连成一条：点 tab 滑过去，左右拖也能切换，每个 tab 保留自己的滚动位置。
+- 会话按状态分组：等你处理、置顶、运行中、已完成（上次看过之后停下的）、今天、更早。长按会话可置顶。每行第二行开头显示状态，所有标题左对齐。
+- 电脑页改成列表：点一台设为当前，会话页就显示它的会话，页面不跳走。
+- 首页的电脑名、搜索和筛选会随列表滚走。
+- 更流畅：手机静止时不再重绘（列表里运行中的会话不再循环动画），屏幕外的页面暂停动画，切 tab 时先开始滑动再渲染新页面。
+- 切换语言就地重绘，不再重建整个界面：不白屏，滚动位置和草稿都保留。
+- 添加电脑里按手机返回键逐级返回，不再直接关掉。
+
 ## v0.8.11
 
 - A session whose omp runs in a herdr terminal now opens on the phone through herdr instead of a takeover: the owner's omp keeps running in its terminal and the phone is one more way into it. The list marks it "herdr" (running and waiting as herdr reports), the chat says "via herdr t7". A message is typed into that omp once the owner's own draft is sent or cleared, Stop interrupts it, and a tool approval or question shows its dialog box with keys (↑ ↓ Enter Esc y n), which go in only while that same dialog is still up. Messages arrive whole, as omp writes them; photos and model switching wait for the omp-mobile extension bridge. Sessions outside herdr open as before. `omp-mobile --herdr auto|on|off` (default auto).

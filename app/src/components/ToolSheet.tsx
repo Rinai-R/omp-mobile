@@ -8,6 +8,7 @@ import { isAgentCall } from "../subagents";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import type { Machine, Subagent } from "../types";
 import { t } from "../i18n/index.ts";
+import { useLanguage } from "../i18n/native.ts";
 import { Markdown } from "./Markdown";
 import { ToolFiles } from "./FileCards";
 import { SubagentList, SubagentScreen } from "./Subagents";
@@ -64,6 +65,8 @@ export function ToolSheet({
   const styles = useStyles(createStyles);
   const colors = useColors();
   const { height } = useWindowDimensions();
+  // The sheet's title and labels are translated: a language change builds it again.
+  const language = useLanguage();
   const content = useMemo(() => {
     if (step === null) return null;
     if (step.kind === "thought") {
@@ -171,7 +174,7 @@ export function ToolSheet({
         </>
       ),
     };
-  }, [colors, cwd, machine, sessionId, step, styles, subagentParent]);
+  }, [colors, cwd, machine, sessionId, step, styles, subagentParent, language]);
 
   return (
     <Sheet visible={step !== null} title={content?.title ?? ""} onClose={onClose} scroll={false}>

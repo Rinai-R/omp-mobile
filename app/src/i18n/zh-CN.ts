@@ -74,6 +74,8 @@ export const zhCN: Record<Key, Message> = {
   // Home
   "home.unreachable": "离线 · {reason}",
   "home.machineA11y": "{name}，{detail}。切换电脑",
+  "home.pin": "置顶",
+  "home.unpin": "取消置顶",
   "home.close.title": "关闭这个会话？",
   "home.close.body": "它在电脑上的 omp 进程会结束，会话文件保留。",
   "home.close.action": "关闭会话",
@@ -93,6 +95,7 @@ export const zhCN: Record<Key, Message> = {
   "home.newSheet.cwd": "工作目录",
   "home.newSheet.use": "使用 {path}",
   "home.newSheet.start": "开始",
+  "home.waitingCount": "{count} 个待审批",
   "home.online": "在线",
   "home.segment.all": "全部",
   "home.segment.active": "进行中",
@@ -252,6 +255,7 @@ export const zhCN: Record<Key, Message> = {
 
   // Computers
   "machines.title": "电脑",
+  "machines.hint": "点一台设为当前，会话页就显示它的会话。",
   "machines.add": "添加电脑",
   "machines.details": "{name} 详情",
   "machines.empty.title": "连接你的第一台电脑",
@@ -381,9 +385,10 @@ export const zhCN: Record<Key, Message> = {
   // Session lists
   "group.waiting": "需要你",
   "group.running": "运行中",
+  "group.pinned": "置顶",
+  "group.done": "已完成",
   "group.today": "今天",
   "group.earlier": "更早",
-  "group.terminal": "来自终端",
   "age.now": "刚刚",
   "age.minutes": "{count}分钟",
   "age.hours": "{count}小时",
@@ -392,6 +397,9 @@ export const zhCN: Record<Key, Message> = {
   "age.date": "{month}{day}日",
   "session.inTerminal": "已在终端中打开",
   "session.workingInTerminal": "正在终端中运行",
+  "session.waitingTag": "待审批",
+  "session.terminalTag": "终端",
+  "session.done": "已完成",
   "session.waiting": "等你回复",
   "session.running": "运行中",
   "session.answer": "待回复",
