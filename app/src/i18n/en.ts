@@ -189,7 +189,6 @@ export const en = {
   "chat.herdr.noModels": "This omp runs in a herdr terminal: switch its model there, or update omp-mobile so its extension can.",
   "session.viaHerdr": "herdr",
   "approval.keys.hint": "omp is asking in its herdr terminal. A key goes in only if this is still what the terminal shows.",
-  "approval.keys.later": "Later",
   "approval.unsupported": "This request type can’t be answered in the app.",
   "approval.submit": "Submit",
   "approval.option.approve": "Allow",

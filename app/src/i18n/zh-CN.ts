@@ -188,7 +188,6 @@ export const zhCN: Record<Key, Message> = {
   "chat.herdr.noModels": "这个 omp 在 herdr 终端里运行：请在终端里切换模型，或更新 omp-mobile 让扩展来切换。",
   "session.viaHerdr": "herdr",
   "approval.keys.hint": "omp 正在它的 herdr 终端里等你回答。只有终端里还是这个画面时，按键才会生效。",
-  "approval.keys.later": "稍后",
   "approval.unsupported": "此类请求暂时无法在手机上回答。",
   "approval.submit": "提交",
   "approval.option.approve": "允许",
