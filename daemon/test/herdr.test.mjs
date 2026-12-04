@@ -163,7 +163,7 @@ test("before it is opened, a herdr session is listed as one, running or waiting 
   }
 });
 
-test("a herdr session that lost its link is listed as herdr says again, and its phones reconnect", async () => {
+test("a herdr session whose herdr went away is listed as herdr says again, and its phones reconnect once herdr is back", async () => {
   const fake = fakeHerdr([omp("t1", 4242)]);
   const { daemon } = daemonHeldBy(fake, 4242);
   daemon.scanOmpSessions = () => Promise.resolve([]);
@@ -172,22 +172,42 @@ test("a herdr session that lost its link is listed as herdr says again, and its 
     const entry = await daemon.ensureLive("s1");
     const closes = [];
     entry.clients.add({ readyState: 1, send: () => undefined, close: (code) => closes.push(code) });
-    // The link to the terminal ends (herdr restarted, went quiet) while omp keeps running there.
-    entry.rpc.end("herdr is not reachable any more");
+    // herdr drops (restarting, gone quiet) while omp keeps running in its terminal.
+    daemon.herdr.drop();
+    assert.equal(daemon.sessions.has("s1"), false, "the dead entry is forgotten at once");
+    assert.equal(closes.length, 0, "no reconnect while herdr is away: the reopen would meet the takeover answer");
     fake.set((world) => {
       world.terminals[0].status = { app: "omp", state: "working" };
     });
-    await daemon.herdr.refresh("t1");
+    await daemon.herdr.start();
+    assert.deepEqual(closes, [1012], "herdr is back: the phone's socket closes, so it reconnects and opens the session again");
     const listed = (await daemon.listSessions()).find((session) => session.id === "s1");
     assert.equal(listed.status, "streaming", "running as herdr says, not as the dead entry last knew");
-    assert.equal(daemon.sessions.has("s1"), false);
-    assert.equal(closes.length, 1, "the phone's socket closes, so it reconnects and opens the session again");
     const again = await daemon.ensureLive("s1");
     assert.notEqual(again, entry);
     assert.equal(again.state.isStreaming, true);
     // A late close of the old entry leaves the session opened since alone.
     entry.onClosed(entry);
     assert.equal(daemon.sessions.get("s1"), again);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a herdr session whose omp left its terminal is forgotten, and its phones are not sent to reopen it", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)]);
+  const { daemon } = daemonHeldBy(fake, 4242);
+  daemon.scanOmpSessions = () => Promise.resolve([]);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const closes = [];
+    entry.clients.add({ readyState: 1, send: () => undefined, close: (code) => closes.push(code) });
+    // The terminal's omp exits: a shell is in the foreground now.
+    entry.rpc.end("omp is no longer running in that herdr terminal");
+    assert.equal(daemon.sessions.has("s1"), false);
+    daemon.herdr.emit("online");
+    assert.equal(closes.length, 0, "nothing reconnects the phone: reopening would start an omp nobody asked for");
   } finally {
     await daemon.close();
   }

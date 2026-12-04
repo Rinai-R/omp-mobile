@@ -1512,12 +1512,18 @@ class Daemon {
       if (typeof stored.title === "string" && stored.title !== "") entry.title = stored.title;
       entry.idleSince = Date.now();
       entry.onBroadcast = (source, payload) => this.attention.observe(source, payload);
-      // The link to the terminal ended (herdr went away or restarted, omp left it): the omp may well
-      // still run there. Forget this entry, so the list says what herdr says again, and close the
-      // phones' sockets, so they reconnect and open the session afresh instead of watching a dead copy.
+      // The link to the terminal ended. Forget this entry either way, so the list says what herdr says again.
+      // - herdr went away (restarting, gone quiet): the omp may well still run there. The phones reconnect
+      //   once herdr is back, so the reopen finds the terminal; reconnecting before would meet the takeover answer.
+      // - omp left the terminal or moved to another session: the session is no longer the terminal's. The
+      //   phones keep their sockets and see "closed", as with any omp that exited: nothing reopens it unasked.
       entry.onClosed = (closed) => {
         if (this.sessions.get(id) === closed) this.sessions.delete(id);
-        for (const client of closed.clients) client.close(1012, "the herdr link ended; reconnect");
+        const herdr = this.herdr;
+        if (herdr === undefined || herdr.online) return;
+        herdr.once("online", () => {
+          for (const client of closed.clients) client.close(1012, "herdr is back; reconnect");
+        });
       };
       // Not saved as this daemon's: the session stays the terminal's, and listed as such.
       entry.bind();
