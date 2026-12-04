@@ -5,10 +5,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 ## Unreleased
 
 - Opening a long session is much faster, especially through the relay: a snapshot leaves out what only OMP reads (the provider's copy of the prompt, compaction blocks, signatures, a tool's trace), about a ninth of what it was on long sessions (4.1 MB → 0.5 MB). The phone now also keeps a copy of a session past the daemon's message cap (every long herdr or terminal session), so reopening it paints at once and fetches only what is new.
+- A herdr session whose link to the terminal ended shows running and idle as herdr reports again. If herdr itself went away (restarted, went quiet), an open chat reconnects once herdr is back. If the terminal's omp exited or moved to another session, the chat says it stopped and nothing reopens it on its own. Before, the list kept the state it had when the link ended until the session was reopened. A session whose omp exited mid-turn is no longer listed as running.
 
 ### 中文
 
 - 打开长会话快了很多，经 relay 时尤其明显：快照不再带只有 OMP 才用的内容（发给模型的提示副本、压缩块、签名、工具 trace），长会话约为原来的九分之一（4.1 MB → 0.5 MB）。超过 daemon 消息上限的会话（所有长的 herdr / 终端会话）手机现在也会缓存，再次打开立即显示，只拉新增部分。
+- herdr 会话与终端的连接断开后，列表重新按 herdr 上报显示运行中 / 空闲。如果是 herdr 本身断开（重启或静默），已打开的对话页会在 herdr 恢复后自动重连；如果是终端里的 omp 退出或切到别的会话，对话页显示已停止，不会自己重新打开。之前列表会一直停在断开时的状态，直到重新打开。omp 在一轮中途退出的会话不再一直显示运行中。
 
 ## v0.8.11
 
