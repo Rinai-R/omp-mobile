@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { RefreshControl, Text, View } from "react-native";
 import Reanimated, { type SharedValue } from "react-native-reanimated";
 import { AddComputerSheet, type AddStart } from "../components/AddComputerSheet";
-import { ComputerGlyph, MoreGlyph, PlusGlyph, SettingsGlyph } from "../components/icons";
+import { CheckGlyph, ComputerGlyph, MoreGlyph, PlusGlyph, SettingsGlyph } from "../components/icons";
 import { LargeTitle, PageBar, usePageScroll, usePageTop } from "../components/LargeTitle";
+import { GlassTarget } from "../../modules/omp-glass/src";
 import { TAB_BAR_HEIGHT } from "../components/TabBar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MachineSheet } from "../components/MachineSheet";
-import { Button, ConfirmSheet, EmptyState, Group, IconButton, Row, StateDot } from "../components/ui";
+import { Button, ConfirmSheet, EmptyState, Group, IconButton, PressableScale, Row, StateDot } from "../components/ui";
 import { summaryOf, type Probe } from "../probe";
-import { MONO, useColors, useStyles, type Palette } from "../theme";
+import { SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { displayName, machineLabel } from "../machines";
 import type { Machine } from "../types";
+import { useLanguage } from "../i18n/native.ts";
 import { t } from "../i18n/index.ts";
 
 /** A request to open the Add machine sheet, optionally pre-filled from a pairing link. */
@@ -32,7 +34,10 @@ interface Props {
   /** Open the Add machine sheet; cleared with `onAddRequestHandled` once it is open. */
   addRequest: AddRequest | null;
   onAddRequestHandled: () => void;
+  /** Open its sessions (the Sessions tab, or the first home while no computer is a tab yet). */
   onOpen: (machine: Machine) => void;
+  /** Make it the computer the Sessions tab shows, staying on this page. */
+  onSelect: (machine: Machine) => void;
   onRemove: (machine: Machine) => void;
   onRename: (machine: Machine, label: string | undefined) => void;
   onSettings: () => void;
@@ -42,9 +47,11 @@ interface Props {
   tabbed: boolean;
   /** Where this page reports how much of it runs on under the tab bar; only as a tab. */
   under?: SharedValue<number>;
+  /** The computer the Sessions tab shows: ticked in the list. */
+  currentId?: string;
 }
 
-export function MachinesScreen({
+function MachinesScreenImpl({
   machines,
   probes,
   onAdd,
@@ -52,6 +59,7 @@ export function MachinesScreen({
   addRequest,
   onAddRequestHandled,
   onOpen,
+  onSelect,
   onRemove,
   onRename,
   onSettings,
@@ -59,7 +67,10 @@ export function MachinesScreen({
   onRefresh,
   tabbed,
   under,
+  currentId,
 }: Props): ReactNode {
+  // Memoized on its props: the language is read through t(), so subscribe to it here.
+  useLanguage();
   const colors = useColors();
   const styles = useStyles(createStyles);
   const insets = useSafeAreaInsets();
@@ -88,9 +99,12 @@ export function MachinesScreen({
 
   // "seen 5 min ago" is recomputed on each render; each probe round re-renders the list.
   const now = Date.now();
+  // The computer in use is the one ticked; without one (none opened yet) none is.
+  const current = machines.find((machine) => machine.id === currentId);
 
   return (
     <View style={styles.root}>
+      <GlassTarget ref={page.target} style={styles.page}>
       <Reanimated.ScrollView
         {...page.props}
         contentContainerStyle={[
@@ -108,9 +122,6 @@ export function MachinesScreen({
           />
         }
       >
-        <View style={machines.length === 0 ? undefined : styles.bleed}>
-          <LargeTitle y={page.y} title={t("machines.title")} />
-        </View>
         {machines.length === 0 ? (
           <EmptyState
             icon={<ComputerGlyph size={26} color={colors.fg} />}
@@ -124,67 +135,74 @@ export function MachinesScreen({
           />
         ) : (
           <>
+            <LargeTitle y={page.y} title={t("machines.title")} />
+            {/* Every computer, one list: a tap makes it the one the Sessions tab shows, ticked, and stays here; its details open from the end of its row or a long press. */}
             <Group>
               {machines.map((machine, index) => {
-                const probe = probes.get(machine.id);
-                const summary = summaryOf(probe, machine.lastSeen, now, machine);
+                const summary = summaryOf(probes.get(machine.id), machine.lastSeen, now, machine);
+                const chosen = machine.id === current?.id;
                 return (
                   <Row
                     key={machine.id}
                     title={machineLabel(machine, machines)}
                     dim={summary.dot === "down"}
                     detail={
-                      <View>
-                        <View style={styles.state}>
-                          <StateDot dot={summary.dot} />
-                          <Text style={styles.detail} numberOfLines={1}>{summary.text}</Text>
-                        </View>
-                        {machine.relay?.account !== undefined ? (
-                          <>
-                            <Text style={styles.detail} numberOfLines={1}>{machine.relay.serverUrl}</Text>
-                            <Text style={styles.detail} numberOfLines={1}>{machine.relay.account}</Text>
-                          </>
-                        ) : null}
+                      <View style={styles.state}>
+                        <StateDot dot={summary.dot} />
+                        <Text style={styles.detail} numberOfLines={1}>
+                          {[summary.text, machine.relay?.account].filter(Boolean).join(" · ")}
+                        </Text>
                       </View>
                     }
-                    leading={<ComputerGlyph size={17} color={summary.dot === "down" ? colors.fgFaint : colors.tileFg} />}
+                    leading={<ComputerGlyph size={20} color={summary.dot === "down" ? colors.fgFaint : colors.fg} />}
                     trailing={
-                      <IconButton onPress={() => setSheet(machine)} label={t("machines.details", { name: machineLabel(machine, machines) })}>
-                        <MoreGlyph size={18} color={colors.fgFaint} />
-                      </IconButton>
+                      <View style={styles.trailing}>
+                        {chosen ? <CheckGlyph size={18} color={colors.accentV} /> : null}
+                        <IconButton onPress={() => setSheet(machine)} label={t("machines.details", { name: machineLabel(machine, machines) })}>
+                          <MoreGlyph size={18} color={colors.fgMuted} />
+                        </IconButton>
+                      </View>
                     }
                     chevron={false}
+                    selected={tabbed ? chosen : undefined}
                     last={index === machines.length - 1}
-                    onPress={() => onOpen(machine)}
+                    onPress={() => (tabbed ? onSelect(machine) : onOpen(machine))}
                     onLongPress={() => setSheet(machine)}
-                    accessibilityLabel={[
-                      t("common.pair", { label: displayName(machine), value: summary.text }),
-                      machine.relay?.account === undefined ? undefined : machine.relay.serverUrl,
-                      machine.relay?.account,
-                    ].filter(Boolean).join(", ")}
+                    accessibilityLabel={[t("common.pair", { label: displayName(machine), value: summary.text }), machine.relay?.account]
+                      .filter(Boolean)
+                      .join(", ")}
                   />
                 );
               })}
             </Group>
+            {tabbed ? <Text style={styles.hint}>{t("machines.hint")}</Text> : null}
+            <PressableScale onPress={openAdd} style={styles.add} accessibilityRole="button" accessibilityLabel={t("machines.add")}>
+              <PlusGlyph size={18} color={colors.fg} />
+              <Text style={styles.addText}>{t("machines.add")}</Text>
+            </PressableScale>
           </>
         )}
       </Reanimated.ScrollView>
+      </GlassTarget>
       <PageBar
         y={page.y}
+        target={page.target}
         title={t("machines.title")}
         right={
-          <>
-            {machines.length > 0 ? (
-              <IconButton onPress={openAdd} label={t("machines.add")}>
-                <PlusGlyph size={24} color={colors.tint} />
-              </IconButton>
-            ) : null}
-            {tabbed ? null : (
-              <IconButton onPress={onSettings} label={t("common.settings")}>
-                <SettingsGlyph size={22} color={colors.tint} />
-              </IconButton>
-            )}
-          </>
+          machines.length > 0 || !tabbed ? (
+            <>
+              {machines.length > 0 ? (
+                <IconButton onPress={openAdd} label={t("machines.add")}>
+                  <PlusGlyph size={24} color={colors.fg} />
+                </IconButton>
+              ) : null}
+              {tabbed ? null : (
+                <IconButton onPress={onSettings} label={t("common.settings")}>
+                  <SettingsGlyph size={22} color={colors.fg} />
+                </IconButton>
+              )}
+            </>
+          ) : undefined
         }
       />
 
@@ -228,14 +246,21 @@ export function MachinesScreen({
 }
 
 function createStyles(c: Palette) {
+  const detail = { flexShrink: 1, fontFamily: SANS, fontSize: 12.5, lineHeight: 17, color: c.fgMuted } as const;
   return {
     root: { flex: 1, backgroundColor: c.bg },
+    page: { flex: 1 },
     content: { width: "100%", maxWidth: 600, alignSelf: "center", paddingHorizontal: 16 },
-    // The large title keeps the home's 20 px inset inside this 16 px-padded list.
-    bleed: { marginHorizontal: -16 },
     emptyContent: { flexGrow: 1 },
     emptyActions: { gap: 10 },
-    detail: { flexShrink: 1, fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.fgMuted },
+    trailing: { flexDirection: "row", alignItems: "center", gap: 2, marginRight: -8 },
+    hint: { fontFamily: SANS, fontSize: 12.5, lineHeight: 17, color: c.fgFaint, marginTop: 8, marginHorizontal: 4 },
+    add: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 44, marginTop: 16, borderRadius: radius.pill, backgroundColor: c.search },
+    addText: { fontFamily: SANS, fontSize: 14, lineHeight: 18, fontWeight: "500", color: c.fg },
+    detail,
     state: { flexDirection: "row", alignItems: "center", gap: 5 },
   } as const;
 }
+
+/** A tab page: rendered again only when its own props change, not on every switch of tab. */
+export const MachinesScreen = memo(MachinesScreenImpl);

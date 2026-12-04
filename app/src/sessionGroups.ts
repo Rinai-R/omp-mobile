@@ -2,11 +2,12 @@ import type { SessionSummary } from "./types";
 import { t, type Key } from "./i18n/index.ts";
 
 /**
- * How the session lists group a computer's sessions: what needs an answer
- * first, then what is running, then the rest by recency, and terminal sessions
- * last. A session appears in exactly one group.
+ * How the session lists group a computer's sessions: what needs an answer first, then the pinned, what is running,
+ * what is done (stopped since last looked at), then today's and earlier
+ * ones. Terminal sessions stay where their time puts them (their row says
+ * so). A session appears in exactly one group.
  */
-export type GroupKey = "waiting" | "running" | "today" | "earlier" | "terminal";
+export type GroupKey = "waiting" | "pinned" | "running" | "done" | "today" | "earlier";
 
 export interface SessionGroup {
   key: GroupKey;
@@ -16,11 +17,28 @@ export interface SessionGroup {
 
 const TITLES: Record<GroupKey, Key> = {
   waiting: "group.waiting",
+  pinned: "group.pinned",
   running: "group.running",
+  done: "group.done",
   today: "group.today",
   earlier: "group.earlier",
-  terminal: "group.terminal",
 };
+const ORDER: readonly GroupKey[] = ["waiting", "pinned", "running", "done", "today", "earlier"];
+
+/** What the phone remembers of a computer's sessions (`sessionMarks.ts`): the pinned, and when each was last seen. */
+export interface Marks {
+  pinned: ReadonlySet<string>;
+  seen: ReadonlyMap<string, number>;
+}
+
+/**
+ * Done: it stopped after working since it was last seen, and nothing waits on the user. `seen` holds the
+ * computer's own `updatedAt` as it was then (a negative one: being looked at now), so no two clocks meet.
+ */
+export function isDone(session: SessionSummary, seen: ReadonlyMap<string, number>): boolean {
+  const at = seen.get(session.id);
+  return at !== undefined && at >= 0 && session.status !== "streaming" && (session.waiting ?? 0) === 0 && session.updatedAt > at;
+}
 
 function startOfDay(now: number): number {
   const date = new Date(now);
@@ -40,30 +58,30 @@ export function matches(session: SessionSummary, query: string): boolean {
  * The groups for `sessions`, newest first inside each, empty groups left out.
  * The daemon lists the same OMP session once; a repeated id is shown once.
  */
-export function groupSessions(sessions: readonly SessionSummary[], now = Date.now(), query = ""): SessionGroup[] {
+export function groupSessions(sessions: readonly SessionSummary[], now = Date.now(), query = "", marks?: Marks): SessionGroup[] {
   const today = startOfDay(now);
-  const buckets = new Map<GroupKey, SessionSummary[]>();
+  const buckets: Record<GroupKey, SessionSummary[]> = { waiting: [], pinned: [], running: [], done: [], today: [], earlier: [] };
   const seen = new Set<string>();
   for (const session of sessions) {
     if (seen.has(session.id) || !matches(session, query)) continue;
     seen.add(session.id);
-    let key: GroupKey;
-    if ((session.waiting ?? 0) > 0) key = "waiting";
-    else if (session.status === "streaming") key = "running";
-    else if (session.origin === "omp") key = "terminal";
-    else key = session.updatedAt >= today ? "today" : "earlier";
-    const list = buckets.get(key) ?? [];
-    list.push(session);
-    buckets.set(key, list);
+    const key: GroupKey =
+      (session.waiting ?? 0) > 0
+        ? "waiting"
+        : marks?.pinned.has(session.id) === true
+          ? "pinned"
+          : session.status === "streaming"
+            ? "running"
+            : marks !== undefined && isDone(session, marks.seen)
+              ? "done"
+              : session.updatedAt >= today
+                ? "today"
+                : "earlier";
+    buckets[key].push(session);
   }
-  const order: GroupKey[] = ["waiting", "running", "today", "earlier", "terminal"];
-  return order
-    .filter((key) => (buckets.get(key)?.length ?? 0) > 0)
-    .map((key) => ({
-      key,
-      title: t(TITLES[key]),
-      sessions: [...(buckets.get(key) ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
-    }));
+  return ORDER
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({ key, title: t(TITLES[key]), sessions: buckets[key].sort((a, b) => b.updatedAt - a.updatedAt) }));
 }
 
 /** "now", "5m", "3h", "2d", "Oct 3": a compact age for list rows. */

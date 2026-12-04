@@ -1,6 +1,6 @@
 import { StatusBar } from "expo-status-bar";
 import { requireOptionalNativeModule } from "expo";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Appearance,
@@ -19,12 +19,15 @@ import { useSharedValue } from "react-native-reanimated";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import appConfig from "./app.json";
 import * as Attention from "./modules/omp-attention/src";
+import { GlassTarget } from "./modules/omp-glass/src";
 import { AttentionBanner } from "./src/components/AttentionBanner";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { MachineSwitcher } from "./src/components/MachineSwitcher";
 import { ScreenStack, type Layer } from "./src/components/ScreenStack";
 import { SessionSwitcher } from "./src/components/SessionSwitcher";
-import { TabBar, type Tab } from "./src/components/TabBar";
+import { TAB_ORDER, TabBar, type Tab } from "./src/components/TabBar";
+import { TabPager, type TabPagerHandle } from "./src/components/TabPager";
+import { MotionScope } from "./src/components/brand";
 import { UpdateSheet } from "./src/components/UpdateSheet";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { MachinesScreen, type AddRequest } from "./src/screens/MachinesScreen";
@@ -346,6 +349,16 @@ export default function App(): ReactNode {
     },
     [],
   );
+  /** Make a computer the one the Sessions tab shows without leaving the tab on screen (the Computers tab picks one so). */
+  const chooseMachine = useCallback((machine: Machine) => {
+    setRoute((current) => (current.base.kind === "home" ? { base: { ...current.base, machine, create: undefined }, top: current.top } : current));
+    setSettings((current) => {
+      if (current.lastMachineId === machine.id) return current;
+      const next = { ...current, lastMachineId: machine.id };
+      void saveSettings(next);
+      return next;
+    });
+  }, []);
   /** Pop the pushed screen; a chat's home is remembered as the computer to open on. */
   const popScreen = useCallback(() => {
     if (route.top?.kind === "chat") goHome(route.top.machine);
@@ -484,10 +497,24 @@ export default function App(): ReactNode {
     [settings, updateSettings],
   );
 
-  // How much of each tab's page runs on under the tab bar: its hairline while that tab is current.
+  // How much of each tab's page runs on under the tab bar: its shadow while that tab is current.
+  const pager = useRef<TabPagerHandle>(null);
+  /** The tab a tap sent the strip to, until React has rendered it: a second quick tap is measured against it. */
+  const headingTab = useRef<Tab | null>(null);
   const tabUnder = { sessions: useSharedValue(0), computers: useSharedValue(0), settings: useSharedValue(0) };
+  /** The tabs' pages, which the tab bar's glass blurs. */
+  const tabPages = useRef<View | null>(null);
 
   const fixBattery = useCallback(() => Attention.requestBatteryExemption(), []);
+  // The tab pages are memoized: what they are handed keeps its identity across renders.
+  const allowLive = useCallback(() => void Attention.openPromotionSettings(), []);
+  const openSettings = useCallback(() => setRoute((current) => ({ ...current, top: { kind: "settings" } })), []);
+  const refreshMachines = useCallback(() => {
+    setRefreshing(true);
+    void probeAll().finally(() => setRefreshing(false));
+  }, [probeAll]);
+  const openMachinePicker = useCallback(() => setMachinePicker(true), []);
+  const retryMachine = useCallback((machine: Machine) => void probeOne(machine), [probeOne]);
   const dismissBanner = useCallback(() => setBanner(null), []);
   const openBanner = useCallback((attention: Attention.Attention) => {
     setBanner(null);
@@ -511,7 +538,7 @@ export default function App(): ReactNode {
         onOpenNotificationSettings={Attention.openNotificationSettings}
         onFixBattery={fixBattery}
         live={live}
-        onAllowLive={() => void Attention.openPromotionSettings()}
+        onAllowLive={allowLive}
         onBack={onBack}
         under={onBack === undefined ? tabUnder.settings : undefined}
         version={appConfig.expo.version}
@@ -528,17 +555,16 @@ export default function App(): ReactNode {
         onScan={openScanner}
         addRequest={addRequest}
         onAddRequestHandled={clearAddRequest}
-        onOpen={(machine) => goHome(machine)}
+        onOpen={goHome}
+        onSelect={chooseMachine}
         onRemove={removeMachine}
         onRename={renameMachine}
-        onSettings={() => setRoute((current) => ({ ...current, top: { kind: "settings" } }))}
+        onSettings={openSettings}
         tabbed={tabbed}
         under={tabbed ? tabUnder.computers : undefined}
+        currentId={selectedMachine?.id}
         refreshing={refreshing}
-        onRefresh={() => {
-          setRefreshing(true);
-          void probeAll().finally(() => setRefreshing(false));
-        }}
+        onRefresh={refreshMachines}
       />
     );
   }
@@ -553,33 +579,49 @@ export default function App(): ReactNode {
   } else if (route.base.kind === "home") {
     const home = route.base;
     const tab = home.tab;
+    if (headingTab.current === tab) headingTab.current = null;
+    // The strip slides on the UI thread now; the change of tab renders after, as a transition React may spread out.
+    const selectTab = (next: Tab) => {
+      if (next === (headingTab.current ?? tab)) return;
+      headingTab.current = next === tab ? null : next;
+      pager.current?.slideTo(TAB_ORDER.indexOf(next));
+      startTransition(() => setRoute({ base: { ...home, tab: next, create: undefined }, top: null }));
+    };
     base = (
       <View style={{ flex: 1 }}>
-        {/* Kept mounted under the other tabs: its search, scroll and list survive a tab switch. */}
-        <View style={tab === "sessions" ? { flex: 1 } : { display: "none" }}>
-          <HomeScreen
-            // Another computer's home starts fresh: its list and probe state.
-            key={home.machine.id}
-            machine={liveMachine(home.machine)}
-            machines={machines}
-            probe={probes.get(home.machine.id)}
-            onOpen={openChat}
-            onPickMachine={() => setMachinePicker(true)}
-            onWaiting={setWaiting}
-            onRetry={(machine) => void probeOne(machine)}
-            newRequest={home.create ?? 0}
-            // Under a pushed chat it stays mounted; coming back to it refreshes the list quietly.
-            active={route.top === null && tab === "sessions"}
-            under={tabUnder.sessions}
-          />
-        </View>
-        {tab === "computers" ? machinesScreen(true) : tab === "settings" ? settingsScreen() : null}
-        {/* Tabs switch in place: no motion between peers. */}
+        {/* The glass blurs the pages: they are its target, the bar beside them, never inside. */}
+        <GlassTarget ref={tabPages} style={{ flex: 1, backgroundColor: background }}>
+          {/* The tabs are one strip: a tab or a sideways drag slides it; each page stays mounted, its scroll and list kept. */}
+          <TabPager ref={pager} index={TAB_ORDER.indexOf(tab)} onIndex={(at) => selectTab(TAB_ORDER[at] ?? tab)}>
+            {[
+              <MotionScope key="sessions" on={route.top === null && tab === "sessions"}>
+              <HomeScreen
+                // Another computer's home starts fresh: its list and probe state.
+                key={home.machine.id}
+                machine={liveMachine(home.machine)}
+                machines={machines}
+                probe={probes.get(home.machine.id)}
+                onOpen={openChat}
+                onPickMachine={openMachinePicker}
+                onWaiting={setWaiting}
+                onRetry={retryMachine}
+                newRequest={home.create ?? 0}
+                // Under a pushed chat it stays mounted; coming back to it refreshes the list quietly.
+                active={route.top === null && tab === "sessions"}
+                under={tabUnder.sessions}
+              />
+              </MotionScope>,
+              <MotionScope key="computers" on={route.top === null && tab === "computers"}>{machinesScreen(true)}</MotionScope>,
+              <MotionScope key="settings" on={route.top === null && tab === "settings"}>{settingsScreen()}</MotionScope>,
+            ]}
+          </TabPager>
+        </GlassTarget>
         <TabBar
           current={tab}
           badge={waiting}
-          onSelect={(next) => setRoute({ base: { ...home, tab: next, create: undefined }, top: null })}
+          onSelect={selectTab}
           under={tabUnder[tab]}
+          target={tabPages}
         />
       </View>
     );
@@ -636,8 +678,9 @@ export default function App(): ReactNode {
     <GestureHandlerRootView style={{ flex: 1 }}>
     <KeyboardProvider>
     <SafeAreaProvider>
-      {/* Keyed by the language and the font size: every screen and sheet renders again in the new one. */}
-      <Fragment key={`${language}\n${fontScale}`}>
+      {/* A language change renders the tree again in place (App reads it; the memoized rows subscribe themselves), so
+          nothing remounts: no blank page, scroll and state kept. A font size change remounts: layout caches hold the old size. */}
+      <Fragment key={fontScale}>
         <StatusBar style={top?.kind === "scan" || palette(scheme).dark ? "light" : "dark"} />
         <ScreenStack
           base={

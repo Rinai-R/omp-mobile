@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { age, attentionCount, folderOf, groupSessions, matches } from "../src/sessionGroups.ts";
+import { age, attentionCount, folderOf, groupSessions, isDone, matches } from "../src/sessionGroups.ts";
 
 const NOW = new Date(2026, 9, 24, 15, 0, 0).getTime();
 const HOUR = 3_600_000;
@@ -15,15 +15,14 @@ const s = (id, extra = {}) => ({
   ...extra,
 });
 
-test("sessions group by what needs the user first, then by state and recency", () => {
+test("what needs the user comes first, then what runs, then today's and earlier sessions; terminal ones stay by time", () => {
   const groups = groupSessions(
     [
       s("today"),
       s("old", { updatedAt: NOW - 30 * HOUR }),
-      s("run", { status: "streaming" }),
+      s("old-run", { status: "streaming", updatedAt: NOW - 30 * HOUR }),
       s("ask", { status: "streaming", waiting: 1 }),
-      s("term", { origin: "omp" }),
-      s("term-run", { origin: "omp", status: "streaming" }),
+      s("term", { origin: "omp", updatedAt: NOW - 2 * HOUR }),
     ],
     NOW,
   );
@@ -31,10 +30,9 @@ test("sessions group by what needs the user first, then by state and recency", (
     groups.map((group) => [group.key, group.sessions.map((session) => session.id)]),
     [
       ["waiting", ["ask"]],
-      ["running", ["run", "term-run"]],
-      ["today", ["today"]],
+      ["running", ["old-run"]],
+      ["today", ["today", "term"]],
       ["earlier", ["old"]],
-      ["terminal", ["term"]],
     ],
   );
   assert.equal(groups[0].title, "Needs you");
@@ -44,6 +42,44 @@ test("each group is newest first, a repeated id shows once, empty groups are lef
   const groups = groupSessions([s("a", { updatedAt: NOW - 2 * HOUR }), s("b"), s("a")], NOW);
   assert.deepEqual(groups.map((group) => group.key), ["today"]);
   assert.deepEqual(groups[0].sessions.map((session) => session.id), ["b", "a"]);
+});
+
+test("pinned sessions come under what needs the user; done ones stopped after work since last seen", () => {
+  const marks = { pinned: new Set(["pin", "pin-ask"]), seen: new Map([["done", NOW - 3 * HOUR], ["quiet", NOW - HOUR], ["run", NOW - 3 * HOUR]]) };
+  const groups = groupSessions(
+    [
+      s("pin", { updatedAt: NOW - 40 * HOUR }),
+      s("pin-ask", { waiting: 1 }),
+      s("done"),
+      s("quiet"),
+      s("run", { status: "streaming" }),
+      s("never-seen"),
+    ],
+    NOW,
+    "",
+    marks,
+  );
+  assert.deepEqual(
+    groups.map((group) => [group.key, group.sessions.map((session) => session.id)]),
+    [
+      ["waiting", ["pin-ask"]],
+      ["pinned", ["pin"]],
+      ["running", ["run"]],
+      ["done", ["done"]],
+      ["today", ["quiet", "never-seen"]],
+    ],
+  );
+});
+
+test("done compares the computer's own times only; a session being looked at is never done", () => {
+  const at = NOW - HOUR;
+  const seen = new Map([["x", at]]);
+  assert.equal(isDone(s("x", { updatedAt: at }), seen), false, "nothing since it was seen");
+  assert.equal(isDone(s("x", { updatedAt: at + 1 }), seen), true, "any later update is new work");
+  assert.equal(isDone(s("x", { updatedAt: at + 1, status: "streaming" }), seen), false, "still running");
+  assert.equal(isDone(s("x", { updatedAt: at + 1, waiting: 1 }), seen), false, "waiting on the user");
+  assert.equal(isDone(s("x", { updatedAt: NOW }), new Map([["x", -1]])), false, "open, or just left: seen up to the next list");
+  assert.equal(isDone(s("x", { updatedAt: NOW }), new Map()), false, "never seen");
 });
 
 test("search needs every word in the title, directory or model", () => {

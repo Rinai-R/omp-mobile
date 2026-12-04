@@ -38,7 +38,7 @@ function subjectOf(request: Request): string {
 }
 
 /**
- * A session waiting for the user, as an iOS-style widget on the home: what
+ * A session waiting for the user, as a widget on the home: what
  * asks, the session, the command, and View / Allow. Allow answers in place.
  */
 export function ApprovalWidget({

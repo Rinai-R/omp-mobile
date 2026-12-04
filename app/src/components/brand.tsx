@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Easing, StyleSheet, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import Reanimated, {
   Easing as REasing,
@@ -40,9 +40,24 @@ export function stops(c: Palette) {
 /** OMP's π, as omp.sh draws it in a 64-unit box. */
 export const PI_PATH = "M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z";
 
-/** A looping 0 → 1 → 0 value for a breathing opacity; still when `active` is false. */
+/**
+ * Whether the looping marks below (pulse, ping, spinner, orb, shimmer) run.
+ * Off for a page that is not on screen: a tab beside the current one, the
+ * home under a pushed chat. A loop there would still redraw every frame, and
+ * every piece of glass over the pages would blur again with it.
+ */
+const MotionOn = createContext(true);
+
+/** Runs the loops inside it only while `on`. */
+export function MotionScope({ on, children }: { on: boolean; children: ReactNode }): ReactNode {
+  return <MotionOn.Provider value={on}>{children}</MotionOn.Provider>;
+}
+
+/** A looping 0 → 1 → 0 value for a breathing opacity; still when `active` is false or motion is off here. */
 export function usePulse(active = true, period = 1400): Animated.Value {
   const value = useRef(new Animated.Value(0)).current;
+  const on = useContext(MotionOn);
+  active = active && on;
   useEffect(() => {
     if (!active) {
       value.setValue(0);
@@ -132,8 +147,10 @@ export function GradientDot({ size = 8, pulse = true }: { size?: number; pulse?:
 }
 
 /** A solid status dot; `ping` sends a fading ring out of it, like my.omp.sh's live dot. */
-export function LiveDot({ color, size = 8, ping = false }: { color: string; size?: number; ping?: boolean }): ReactNode {
+export function LiveDot({ color, size = 8, ping: wanted = false }: { color: string; size?: number; ping?: boolean }): ReactNode {
   const value = useRef(new Animated.Value(0)).current;
+  const on = useContext(MotionOn);
+  const ping = wanted && on;
   useEffect(() => {
     if (!ping) return undefined;
     const loop = Animated.loop(
@@ -173,13 +190,15 @@ export function PulseDot({ color, size = 8 }: { color: string; size?: number }):
 export function Spinner({ size = 10, color }: { size?: number; color?: string }): ReactNode {
   const c = useColors();
   const value = useRef(new Animated.Value(0)).current;
+  const on = useContext(MotionOn);
   useEffect(() => {
+    if (!on) return undefined;
     const loop = Animated.loop(
       Animated.timing(value, { toValue: 1, duration: 700, easing: Easing.linear, useNativeDriver: true }),
     );
     loop.start();
     return () => loop.stop();
-  }, [value]);
+  }, [on, value]);
   const rotate = value.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
   const ring: ViewStyle = {
     width: size,
@@ -297,12 +316,13 @@ export function GradientFill({
 export function Orb({ size = 16, active = true }: { size?: number; active?: boolean }): ReactNode {
   const c = useColors();
   const value = useRef(new Animated.Value(0)).current;
+  const on = useContext(MotionOn);
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || !on) return undefined;
     const loop = Animated.loop(Animated.timing(value, { toValue: 1, duration: 2_400, easing: Easing.linear, useNativeDriver: true }));
     loop.start();
     return () => loop.stop();
-  }, [active, value]);
+  }, [active, on, value]);
   const rotate = value.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
   return (
     <Animated.View style={{ width: size, height: size, transform: [{ rotate }] }}>
@@ -352,7 +372,9 @@ export function ShimmerText({
   maxFontSizeMultiplier?: number;
 }): ReactNode {
   const c = useColors();
-  const reduced = useReducedMotion();
+  const reducedMotion = useReducedMotion();
+  const on = useContext(MotionOn);
+  const reduced = reducedMotion || !on;
   // One UI-thread clock for every glyph: the sweep runs every frame while a turn streams, so it must not touch JS.
   const value = useSharedValue(0);
   useEffect(() => {

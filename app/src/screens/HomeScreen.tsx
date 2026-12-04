@@ -1,21 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
-import Reanimated, { useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
+import Reanimated, { type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FORK_FEATURE, answerRequest, createSession, daemonFeatures, deleteSession, forkSession, knownFeatures } from "../api";
 import { ApprovalWidget } from "../components/ApprovalWidget";
 import { LiveDot, PulseDot } from "../components/brand";
-import { ChatGlyph, ChevronDownGlyph, CloseGlyph, ForkGlyph, PlusGlyph, SearchGlyph } from "../components/icons";
-import { LargeTitle, PageBar, usePageScroll, usePageTop } from "../components/LargeTitle";
+import { ChatGlyph, ChevronDownGlyph, PinGlyph, CloseGlyph, ForkGlyph, PlusGlyph, SearchGlyph } from "../components/icons";
+import { PageBar, usePageScroll, usePageTop } from "../components/LargeTitle";
+import { GlassPanel, GlassPressable } from "../components/Glass";
+import { Segmented } from "../components/controls";
+import { GlassTarget } from "../../modules/omp-glass/src";
 import { TAB_BAR_HEIGHT } from "../components/TabBar";
 import { SearchResults, SessionGroups, useMachineSessions, useSessionSearch, useTranscriptSync } from "../components/SessionList";
 import { displayName, machineLabel } from "../machines";
 import { Banner, Button, ConfirmSheet, Field, PressableScale, Sheet } from "../components/ui";
-import { QUICK, QUICK_CSS } from "../motion";
 import { reasonText, type Probe } from "../probe";
 import { attentionCount, folderOf, groupSessions } from "../sessionGroups";
+import { noteSessions, togglePin, useSessionMarks } from "../sessionMarks";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { dropTranscript } from "../transcripts";
+import { useLanguage } from "../i18n/native.ts";
 import { t } from "../i18n/index.ts";
 import type { Machine, SessionSummary } from "../types";
 
@@ -53,7 +57,9 @@ interface Props {
 }
 
 /** The app's home: the sessions of the computer used last, grouped by what needs attention. */
-export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, onWaiting, onRetry, newRequest, active = true, under }: Props): ReactNode {
+function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWaiting, onRetry, newRequest, active = true, under }: Props): ReactNode {
+  // Memoized on its props: the language is read through t(), so subscribe to it here (the groups' titles too).
+  const language = useLanguage();
   const styles = useStyles(createStyles);
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -66,7 +72,6 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
     if (active && !wasActive.current) void refresh(true);
     wasActive.current = active;
   }, [active, refresh]);
-  const [searching, setSearching] = useState(false);
   const [creating, setCreating] = useState(false);
   const [cwd, setCwd] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,15 +108,25 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
   }
 
   const [query, setQuery] = useState("");
+  // Pinned, and when each was last looked at: what makes a session "done".
+  const marks = useSessionMarks(machine.id);
+  useEffect(() => {
+    if (sessions !== undefined) void noteSessions(machine.id, sessions);
+  }, [machine.id, sessions]);
   const [segment, setSegment] = useState<Segment>("all");
   // Title and message text, asked of the computer; an older daemon leaves the local title filter below.
   const search = useSessionSearch(machine, query);
   const found = useMemo(() => (search.results ?? []).filter(({ session }) => inSegment(session, segment)), [search.results, segment]);
   const groups = useMemo(
-    () => groupSessions((sessions ?? []).filter((session) => inSegment(session, segment)), Date.now(), query),
-    [sessions, segment, query],
+    () => groupSessions((sessions ?? []).filter((session) => inSegment(session, segment)), Date.now(), query, marks),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `language` is read through t().
+    [sessions, segment, query, marks, language],
   );
   const counts = useMemo(() => attentionCount(sessions ?? []), [sessions]);
+  const segmentCounts = useMemo(
+    () => ({ all: 0, active: (sessions ?? []).filter((item) => inSegment(item, "active")).length, terminal: (sessions ?? []).filter((item) => inSegment(item, "terminal")).length }),
+    [sessions],
+  );
   /** Sessions whose waiting question the home can show as a widget, oldest question first. */
   const asking = useMemo(
     () =>
@@ -155,16 +170,12 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
     }
   }, [cwd, machine, onOpen, setSessions]);
 
-  const confirmDelete = useCallback((session: SessionSummary) => {
-    if (session.origin === "daemon") setClosing(session);
-  }, []);
-  /** A long press: the session's actions where the daemon can fork, else Close as before. */
+  /** A long press: the session's actions (pin, fork, close). */
   const longPress = useCallback(
     (session: SessionSummary) => {
-      if (canFork) setActions(session);
-      else confirmDelete(session);
+      setActions(session);
     },
-    [canFork, confirmDelete],
+    [],
   );
   const fork = useCallback(
     (session: SessionSummary) => {
@@ -222,9 +233,10 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
 
   return (
     <View style={styles.root}>
+      <GlassTarget ref={page.target} style={styles.page}>
       <Reanimated.ScrollView
         {...page.props}
-        contentContainerStyle={[styles.content, { paddingTop: top, paddingBottom: 168 + insets.bottom }]}
+        contentContainerStyle={[styles.content, { paddingTop: top, paddingBottom: TAB_BAR_HEIGHT + 88 + insets.bottom }]}
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
@@ -240,53 +252,74 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
           />
         }
       >
-        {/* The tab already says "Sessions": the large title names the computer they run on, and switches it. */}
-        <LargeTitle
-          y={page.y}
-          title={name}
-          accessory={<ChevronDownGlyph size={22} color={colors.fgFaint} />}
-          onPress={onPickMachine}
-          accessibilityLabel={t("home.machineA11y", { name, detail: detail ?? t(reachable ? "chat.status.live" : "chat.status.connecting") })}
-        >
-          <View style={styles.status}>
-            {down ? (
-              <LiveDot color={colors.err} size={8} />
-            ) : reachable ? (
-              <LiveDot color={colors.sysGreen} size={8} ping={counts.running > 0} />
-            ) : (
-              <PulseDot color={colors.warn} size={8} />
-            )}
-            <Text style={down ? styles.statusDown : styles.statusText} numberOfLines={1}>
-              {detail ?? t(reachable ? "home.online" : "chat.status.connecting")}
+        {/* The computer, search and the choice of sessions scroll away with the list; the computer's name stays, small, on the page bar. */}
+      {/* The computer, centred over the list, its name over how it stands: tapping it switches computer. */}
+      <PressableScale
+        onPress={onPickMachine}
+        scale={0.96}
+        style={styles.machine}
+        accessibilityRole="button"
+        accessibilityLabel={t("home.machineA11y", { name, detail: detail ?? t(reachable ? "chat.status.live" : "chat.status.connecting") })}
+      >
+        <View style={styles.machineNameRow}>
+          <Text style={styles.machineName} numberOfLines={1}>
+            {name}
+          </Text>
+          <ChevronDownGlyph size={15} color={colors.fgFaint} />
+        </View>
+        <View style={styles.status}>
+          {down ? (
+            <LiveDot color={colors.err} size={7} />
+          ) : reachable ? (
+            <LiveDot color={colors.sysGreen} size={7} />
+          ) : (
+            <PulseDot color={colors.warn} size={7} />
+          )}
+          <Text style={down ? styles.statusDown : styles.statusText} numberOfLines={1}>
+            {down ? detail : t(reachable ? "home.online" : "chat.status.connecting")}
+            {!down && counts.running > 0 ? ` · ${t("common.running", { count: counts.running })}` : ""}
+          </Text>
+          {!down && counts.waiting > 0 ? (
+            <Text style={styles.statusWait} numberOfLines={1}>
+              · {t("home.waitingCount", { count: counts.waiting })}
             </Text>
-          </View>
-        </LargeTitle>
-
-        <Reanimated.View style={[styles.search, searching && styles.searchFocused]}>
-          <SearchGlyph size={16} color={colors.fgFaint} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            onFocus={() => setSearching(true)}
-            onBlur={() => setSearching(false)}
-            placeholder={t("sessions.search")}
-            placeholderTextColor={colors.fgFaint}
-            selectionColor={colors.tint}
-            style={styles.searchInput}
-            returnKeyType="search"
-            autoCorrect={false}
-          />
-          {query !== "" ? (
-            <Pressable onPress={() => setQuery("")} hitSlop={10} accessibilityRole="button" accessibilityLabel={t("sessions.clearSearch")}>
-              <View style={styles.clear}>
-                <CloseGlyph size={10} color={colors.bg} />
-              </View>
-            </Pressable>
           ) : null}
-        </Reanimated.View>
-
-        <Segments value={segment} onChange={setSegment} />
-
+        </View>
+      </PressableScale>
+      {/* Search has its own row, the full width: it is how the list is found, not one of its filters. */}
+      <View style={styles.barRow}>
+        <View style={styles.searchField}>
+          <View style={styles.searchInner}>
+            <SearchGlyph size={16} color={colors.fgFaint} />
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={t("sessions.search")}
+              placeholderTextColor={colors.fgFaint}
+              selectionColor={colors.ring}
+              cursorColor={colors.fg}
+              style={styles.searchInput}
+              returnKeyType="search"
+              autoCorrect={false}
+            />
+            {query !== "" ? (
+              <Pressable onPress={() => setQuery("")} hitSlop={10} accessibilityRole="button" accessibilityLabel={t("sessions.clearSearch")}>
+                <View style={styles.clear}>
+                  <CloseGlyph size={10} color={colors.bg} />
+                </View>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </View>
+      <View style={[styles.barRow, styles.segmentRow]}>
+        <Segmented
+          options={SEGMENTS.map((key) => ({ key, label: `${t(`home.segment.${key}`)}${segmentCounts[key] > 0 ? ` ${segmentCounts[key]}` : ""}` }))}
+          value={segment}
+          onChange={setSegment}
+          style={styles.segmented}
+        />
+      </View>
         {asking.map((session) => (
           <ApprovalWidget
             key={`${session.id}:${session.request.id}`}
@@ -346,19 +379,20 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
             <Text style={styles.emptyTitle}>{sessions.length === 0 ? t("home.empty.title") : t("home.noMatch")}</Text>
           </View>
         ) : (
-          <SessionGroups groups={groups} onPress={(session) => onOpen(machine, session)} onLongPress={longPress} />
+          <SessionGroups groups={groups} marks={marks} onPress={(session) => onOpen(machine, session)} onLongPress={longPress} />
         )}
       </Reanimated.ScrollView>
-      <PageBar y={page.y} title={name} />
-
-      <PressableScale
-        onPress={openCreate}
-        style={[styles.fab, { bottom: TAB_BAR_HEIGHT + 26 + insets.bottom }]}
-        accessibilityRole="button"
-        accessibilityLabel={t("home.new")}
-      >
-        <PlusGlyph size={26} color={colors.fabFg} />
-      </PressableScale>
+      </GlassTarget>
+      <PageBar y={page.y} target={page.target} title={name} />
+      {/* New session: a capsule of the tab bar's glass, over the page, saying what it does. */}
+      <GlassPressable radius={22} onPress={openCreate} label={t("home.new")} style={[styles.fab, { bottom: TAB_BAR_HEIGHT + 16 + insets.bottom }]}>
+        <GlassPanel target={page.target} radius={22}>
+          <View style={styles.fabBody}>
+            <PlusGlyph size={18} color={colors.fg} />
+            <Text style={styles.fabText}>{t("home.new")}</Text>
+          </View>
+        </GlassPanel>
+      </GlassPressable>
 
       <Sheet visible={creating} title={t("home.new")} onClose={() => setCreating(false)}>
         <Field label={t("home.newSheet.cwd")} value={cwd} onChangeText={setCwd} placeholder={machine.cwd} />
@@ -384,15 +418,28 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
       </Sheet>
 
       <Sheet visible={actions !== null} title={actions?.title ?? ""} onClose={() => setActions(null)}>
-        <Text style={styles.actionsBody}>{t("fork.sessionBody")}</Text>
         <Button
-          label={t("fork.session")}
-          icon={<ForkGlyph size={16} color={colors.accentFg} />}
-          busy={forking}
+          label={actions !== null && marks.pinned.has(actions.id) ? t("home.unpin") : t("home.pin")}
+          kind={canFork ? "plain" : undefined}
+          icon={<PinGlyph size={16} color={canFork ? colors.fgMuted : colors.accentFg} />}
           onPress={() => {
-            if (actions !== null) fork(actions);
+            if (actions !== null) void togglePin(machine.id, actions.id);
+            setActions(null);
           }}
         />
+        {canFork ? (
+          <>
+            <Text style={styles.actionsBody}>{t("fork.sessionBody")}</Text>
+            <Button
+              label={t("fork.session")}
+              icon={<ForkGlyph size={16} color={colors.accentFg} />}
+              busy={forking}
+              onPress={() => {
+                if (actions !== null) fork(actions);
+              }}
+            />
+          </>
+        ) : null}
         {actions?.origin === "daemon" ? (
           <Button
             label={t("home.close.action")}
@@ -421,54 +468,6 @@ export function HomeScreen({ machine, machines, probe, onOpen, onPickMachine, on
   );
 }
 
-/**
- * The segmented control: one pill slides under the chosen segment. The pill
- * is absolute and childless, so its width can animate without laying out
- * anything else; segments are measured once with onLayout, never per frame.
- */
-function Segments({ value, onChange }: { value: Segment; onChange: (segment: Segment) => void }): ReactNode {
-  const styles = useStyles(createStyles);
-  const [layouts, setLayouts] = useState<Partial<Record<Segment, { x: number; width: number }>>>({});
-  const x = useSharedValue(0);
-  const width = useSharedValue(0);
-  const placed = useRef(false);
-  useEffect(() => {
-    const layout = layouts[value];
-    if (layout === undefined) return;
-    if (!placed.current) {
-      // The first measure puts the pill in place; only a change of segment slides it.
-      placed.current = true;
-      x.set(layout.x);
-      width.set(layout.width);
-      return;
-    }
-    x.set(withTiming(layout.x, QUICK));
-    width.set(withTiming(layout.width, QUICK));
-  }, [layouts, value, width, x]);
-  const pill = useAnimatedStyle(() => ({ width: width.get(), transform: [{ translateX: x.get() }] }));
-  const measure = (key: Segment) => (event: LayoutChangeEvent) => {
-    const { x: at, width: w } = event.nativeEvent.layout;
-    setLayouts((current) => (current[key]?.x === at && current[key]?.width === w ? current : { ...current, [key]: { x: at, width: w } }));
-  };
-  return (
-    <View style={styles.segments} accessibilityRole="tablist">
-      {layouts[value] !== undefined ? <Reanimated.View style={[styles.segmentPill, pill]} pointerEvents="none" /> : null}
-      {SEGMENTS.map((key) => (
-        <Pressable
-          key={key}
-          onLayout={measure(key)}
-          onPress={() => onChange(key)}
-          style={styles.segment}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: key === value }}
-        >
-          <Text style={key === value ? styles.segmentTextOn : styles.segmentText}>{t(`home.segment.${key}`)}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
-}
-
 function createStyles(c: Palette) {
   const chip = {
     height: 30,
@@ -480,82 +479,49 @@ function createStyles(c: Palette) {
     borderColor: c.borderStrong,
   } as const;
   const chipText = { fontFamily: MONO, fontSize: 12, lineHeight: 16, color: c.fgMuted } as const;
-  const segment = { flex: 1, height: 30, borderRadius: 7, alignItems: "center", justifyContent: "center" } as const;
-  const segmentText = { fontFamily: SANS, fontSize: 13, lineHeight: 17, fontWeight: "500", color: c.fg } as const;
+  const status = { flexShrink: 1, fontFamily: SANS, fontSize: 13, lineHeight: 17, color: c.fgMuted } as const;
   return {
     root: { flex: 1, backgroundColor: c.bg },
+    page: { flex: 1 },
     content: { width: "100%", maxWidth: 640, alignSelf: "center" },
     pressed: { opacity: 0.6 },
-    // The computer's state under its large title: why it is down, what runs, or that it is online.
-    status: { flexDirection: "row", alignItems: "center", gap: 7, marginTop: 2, minWidth: 0 },
-    statusText: { flexShrink: 1, fontFamily: SANS, fontSize: 15, lineHeight: 20, color: c.fgFaint },
-    statusDown: { flexShrink: 1, fontFamily: SANS, fontSize: 15, lineHeight: 20, color: c.err },
-    search: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      height: 38,
-      borderRadius: 11,
-      borderWidth: 1,
-      borderColor: "transparent",
-      paddingHorizontal: 10,
-      marginHorizontal: 16,
-      marginBottom: 12,
-      backgroundColor: c.search,
-      // Focus shows as a ring easing in, not a hard swap (QUICK's curve and length).
-      transitionProperty: "borderColor",
-      ...QUICK_CSS,
-    },
-    searchFocused: { borderColor: c.ring },
-    searchInput: { flex: 1, height: 38, paddingVertical: 0, fontFamily: SANS, fontSize: 16, color: c.fg },
+    // The computer, centred: its name over one line of how it stands.
+    machine: { minHeight: 60, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, maxWidth: "84%", alignSelf: "center", marginTop: -10 },
+    machineNameRow: { flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" },
+    machineName: { flexShrink: 1, fontFamily: SANS, fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.45, color: c.fg },
+    barRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10, paddingHorizontal: 16 },
+    // The segments sit a little above the first group, as a section switch above a list.
+    segmentRow: { marginBottom: 16 },
+    segmented: { flex: 1 },
+    searchField: { flex: 1, height: 40, borderRadius: radius.pill, backgroundColor: c.search },
+    searchInner: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14 },
+    status: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, marginTop: 3 },
+    statusText: status,
+    statusDown: { ...status, color: c.err },
+    statusWait: { ...status, flexShrink: 0, color: c.warn },
+    searchInput: { flex: 1, height: 36, paddingVertical: 0, fontFamily: SANS, fontSize: 15, color: c.fg },
     clear: { width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: c.fgFaint },
-    segments: { flexDirection: "row", padding: 2, borderRadius: 9, marginHorizontal: 16, marginBottom: 16, backgroundColor: c.search },
-    segment,
-    segmentPill: {
-      position: "absolute",
-      top: 2,
-      bottom: 2,
-      left: 0,
-      borderRadius: 7,
-      backgroundColor: c.segment,
-      elevation: 2,
-      shadowColor: "#000000",
-      shadowOpacity: 0.25,
-      shadowRadius: 4,
-      shadowOffset: { width: 0, height: 2 },
-    },
-    segmentText: { ...segmentText, color: c.fgMuted },
-    segmentTextOn: { ...segmentText, fontWeight: "600" },
     bannerWrap: { marginBottom: 12, marginHorizontal: 16, borderRadius: radius.md, overflow: "hidden" },
     results: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: c.group },
     skeleton: { marginTop: 24, marginHorizontal: 16, gap: 1, borderRadius: 14, overflow: "hidden" },
-    skeletonRow: { height: 58, backgroundColor: c.group, opacity: 0.6 },
+    skeletonRow: { height: 64, backgroundColor: c.group, opacity: 0.6 },
     empty: { alignItems: "center", paddingHorizontal: 36, paddingTop: 56 },
     emptyTile: { width: 52, height: 52, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: c.group },
     emptyTitle: { fontFamily: SANS, fontSize: 17, lineHeight: 22, fontWeight: "600", letterSpacing: -0.3, color: c.fg, marginTop: 16, textAlign: "center" },
     emptyBody: { fontFamily: SANS, fontSize: 14, lineHeight: 20, color: c.fgFaint, marginTop: 6, textAlign: "center" },
     emptyAction: { marginTop: 18, minWidth: 180 },
-    fab: {
-      position: "absolute",
-      right: 20,
-      width: 58,
-      height: 58,
-      borderRadius: 29,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: c.fab,
-      elevation: 10,
-      shadowColor: "#000000",
-      shadowOpacity: 0.5,
-      shadowRadius: 16,
-      shadowOffset: { width: 0, height: 8 },
-    },
     recent: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: -4 },
     recentChip: chip,
     recentChipOn: { ...chip, borderColor: c.accent, backgroundColor: c.accentMuted },
     recentText: chipText,
     recentTextOn: { ...chipText, color: c.fg },
     error: { fontFamily: MONO, fontSize: 12, lineHeight: 17, color: c.err, marginHorizontal: 2 },
+    fab: { position: "absolute", right: 16 },
+    fabBody: { flexDirection: "row", alignItems: "center", gap: 6, height: 44, paddingLeft: 14, paddingRight: 17 },
+    fabText: { fontFamily: SANS, fontSize: 14, lineHeight: 18, fontWeight: "500", color: c.fg },
     actionsBody: { fontFamily: SANS, fontSize: 14, lineHeight: 20, color: c.fgMuted, marginTop: -4 },
   } as const;
 }
+
+/** A tab page: rendered again only when its own props change, not on every switch of tab. */
+export const HomeScreen = memo(HomeScreenImpl);

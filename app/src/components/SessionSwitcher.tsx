@@ -15,6 +15,7 @@ import { summaryOf, type Probe } from "../probe";
 import { attentionCount, groupSessions } from "../sessionGroups";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import type { Machine, SessionSummary } from "../types";
+import { useLanguage } from "../i18n/native.ts";
 import { t } from "../i18n/index.ts";
 import { LiveDot } from "./brand";
 import { CloseGlyph, PlusGlyph, SearchGlyph } from "./icons";
@@ -59,7 +60,9 @@ export function SessionSwitcher({ visible, machines, probes, machine, currentSes
   }, [machine?.id, machines, visible]);
   const selected = machines.find((item) => item.id === tab) ?? machine ?? machines[0];
   const { sessions, loading, error } = useMachineSessions(selected, visible);
-  const groups = useMemo(() => groupSessions(sessions ?? [], Date.now(), query), [query, sessions]);
+  // Group titles are translated: a language change groups again.
+  const language = useLanguage();
+  const groups = useMemo(() => groupSessions(sessions ?? [], Date.now(), query), [query, sessions, language]);
   const counts = useMemo(() => attentionCount(sessions ?? []), [sessions]);
 
   const { remote, results, error: searchError } = useSessionSearch(selected, query, visible);
@@ -165,7 +168,6 @@ export function SessionSwitcher({ visible, machines, probes, machine, currentSes
           ) : (
             <SessionGroups
               groups={groups}
-              flat
               currentId={selected?.id === machine?.id ? currentSessionId : undefined}
               onPress={(session) => {
                 if (selected !== undefined) onPick(selected, session);

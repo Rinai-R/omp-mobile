@@ -27,7 +27,7 @@ import { RemoteServerError } from "../relay/server";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import type { Machine } from "../types";
 import { Spinner } from "./brand";
-import { BackGlyph, CheckGlyph, ChevronGlyph, ComputerGlyph, CopyGlyph, GlobeGlyph, QrGlyph, TerminalGlyph } from "./icons";
+import { BackGlyph, CheckGlyph, ComputerGlyph, CopyGlyph, GlobeGlyph, QrGlyph, TerminalGlyph } from "./icons";
 import { PairSuccess } from "./PairSuccess";
 import { RelayPairingCard, useRelayPairing } from "./RelayPairing";
 import { Button, Field, Group, Row, Sheet, StateDot } from "./ui";
@@ -199,6 +199,8 @@ export function AddComputerSheet({
 
   let title = t("machines.addSheet.title");
   let body: ReactNode;
+  /** Where the system back goes from this step, as its back link does; null: the first step, back closes the sheet. */
+  let parent: Step | null = null;
   const back = (to: Step = { kind: "home" }) => <BackLink onPress={() => go(to)} />;
 
   if (paired !== null) {
@@ -219,6 +221,7 @@ export function AddComputerSheet({
       />
     );
   } else if (step.kind === "home" || step.kind === "signIn") {
+    if (step.kind === "signIn") parent = { kind: "home" };
     const serverUrl = step.kind === "signIn" ? step.serverUrl : DEFAULT_RELAY;
     const then = step.kind === "signIn" ? step.then : undefined;
     body = (
@@ -236,6 +239,7 @@ export function AddComputerSheet({
       </>
     );
   } else if (step.kind === "browser") {
+    parent = { kind: "signIn", serverUrl: step.serverUrl, then: step.then };
     title = t("add.browser.title", { name: step.provider.name });
     body = (
       <BrowserSignIn
@@ -246,6 +250,7 @@ export function AddComputerSheet({
       />
     );
   } else if (step.kind === "password") {
+    parent = { kind: "signIn", serverUrl: step.serverUrl, then: step.then };
     title = t("add.password.title");
     body = (
       <>
@@ -258,6 +263,7 @@ export function AddComputerSheet({
       </>
     );
   } else if (step.kind === "code") {
+    parent = { kind: "home" };
     title = t("add.code.title");
     body = (
       <>
@@ -273,6 +279,7 @@ export function AddComputerSheet({
       </>
     );
   } else if (step.kind === "accounts") {
+    parent = { kind: "home" };
     title = t("add.accounts.title");
     body = (
       <>
@@ -302,6 +309,7 @@ export function AddComputerSheet({
       </>
     );
   } else if (step.kind === "other") {
+    parent = { kind: "home" };
     title = t("add.other");
     body = (
       <>
@@ -310,6 +318,7 @@ export function AddComputerSheet({
       </>
     );
   } else if (step.kind === "direct") {
+    if (start.kind !== "direct") parent = { kind: "home" };
     title = t("add.direct");
     body = (
       <>
@@ -318,6 +327,7 @@ export function AddComputerSheet({
       </>
     );
   } else {
+    parent = { kind: "home" };
     title = t("add.selfHosted");
     body = (
       <>
@@ -338,8 +348,9 @@ export function AddComputerSheet({
     );
   }
 
+  const up = parent;
   return (
-    <Sheet visible={visible} title={title} onClose={close}>
+    <Sheet visible={visible} title={title} onClose={close} onBack={paired !== null || up === null ? undefined : () => go(up)}>
       {body}
     </Sheet>
   );

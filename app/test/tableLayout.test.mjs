@@ -13,10 +13,10 @@ test("CJK and fullwidth characters take two display columns", () => {
 
 test("columns size to their longest cell, between the minimum and the maximum", () => {
   const widths = columnWidths(
-    ["时间", "uid", "actual_model", "用量"],
+    ["时间", "id", "model", "用量"],
     [
-      ["19:29:27", "174239", "zai_glm-5.3-flashx", "342783 prompt（341632 缓存）/ 281 completion"],
-      ["19:29:40", "179427", "tdpsk…vision-exp", "27027 prompt / 1377 completion"],
+      ["19:29:27", "100001", "model-alpha-flashx", "342783 prompt（341632 缓存）/ 281 completion"],
+      ["19:29:40", "100002", "model-b…vision-ex", "27027 prompt / 1377 completion"],
     ],
     metrics,
   );

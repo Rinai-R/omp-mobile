@@ -1,90 +1,156 @@
-import type { ReactNode } from "react";
-import { Text, View } from "react-native";
-import type { SharedValue } from "react-native-reanimated";
+import { useCallback, useState, type ReactNode, type RefObject } from "react";
+import { StyleSheet, Text, View } from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
+import Animated, { type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { GlassBackdrop, type GlassLevel } from "../../modules/omp-glass/src";
 import { t } from "../i18n/index.ts";
 import { SANS, useColors, useStyles, type Palette } from "../theme";
-import { Glass } from "./Glass";
+import { GlassPanel, LOOKS } from "./Glass";
 import { ChatGlyph, ComputerGlyph, SettingsGlyph } from "./icons";
+import { useLens } from "./lens";
 import { PressableScale } from "./ui";
 
 /** The app's three root tabs: one bar under all of them, so moving between them never leaves the shell. */
 export type Tab = "sessions" | "computers" | "settings";
+/** The tabs left to right, as the bar and the pages lie. */
+export const TAB_ORDER: readonly Tab[] = ["sessions", "computers", "settings"];
 
-/** The tab bar's height above the home indicator: screens pad their content and floating buttons by it. */
-export const TAB_BAR_HEIGHT = 58;
+/** The capsule's height (icons only: no labels under them), its gap to the home indicator, its inset from the screen's sides. */
+const CAPSULE = 58;
+const GAP = 8;
+const SIDE = 16;
+/** The lens inside the capsule: this far in from its edges. */
+const LENS_INSET = 5;
+const LENS_RADIUS = (CAPSULE - 2 * LENS_INSET) / 2;
+/** The lens's own level is not used: the capsule's says what this device draws. */
+const ignoreLevel = (): void => undefined;
 
-const TABS: readonly { tab: Tab; label: () => string; icon: (color: string) => ReactNode }[] = [
-  { tab: "sessions", label: () => t("home.tab.sessions"), icon: (color) => <ChatGlyph size={24} color={color} /> },
-  { tab: "computers", label: () => t("home.tab.computers"), icon: (color) => <ComputerGlyph size={24} color={color} /> },
-  { tab: "settings", label: () => t("common.settings"), icon: (color) => <SettingsGlyph size={24} color={color} /> },
+/** The room the tab bar takes above the home indicator: screens pad their content and floating buttons by it. */
+export const TAB_BAR_HEIGHT = CAPSULE + GAP;
+
+const TABS: readonly { tab: Tab; label: () => string; icon: (color: string, on: boolean) => ReactNode }[] = [
+  { tab: "sessions", label: () => t("home.tab.sessions"), icon: (color, on) => <ChatGlyph size={26} color={color} filled={on} /> },
+  { tab: "computers", label: () => t("home.tab.computers"), icon: (color, on) => <ComputerGlyph size={26} color={color} filled={on} /> },
+  { tab: "settings", label: () => t("common.settings"), icon: (color, on) => <SettingsGlyph size={26} color={color} filled={on} /> },
 ];
 
 /**
- * The bottom tab bar, glass over the current tab's page; `badge` counts sessions waiting for an answer, on the Sessions tab.
- * @param under - how much of the current tab's content runs on under the bar.
+ * The bottom tab bar: a thin capsule of refracting glass floating over the current
+ * tab's page, icons only (each tab's name is its accessibility label), with a
+ * drop of glass, the lens, on the chosen tab. A tap sends
+ * the lens there, stretching on its way; a drag carries it under the finger
+ * and the tab it is let go over is chosen (the pages themselves switch in
+ * place). The native glass (Android 12+, its lens from 13) blurs and bends
+ * `target`, the tabs' pages; where it cannot, the capsule is an almost opaque
+ * tint with an SVG rim. `badge` counts sessions waiting for an answer, on the Sessions tab.
+ * @param under - how much of the current tab's content runs on under the bar: the shadow appears with it.
  */
 export function TabBar({
   current,
   badge,
   onSelect,
   under,
+  target,
 }: {
   current: Tab;
   badge: number;
   onSelect: (tab: Tab) => void;
   under: SharedValue<number>;
+  target: RefObject<View | null>;
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const [level, setLevel] = useState<GlassLevel>("none");
+  const [width, setWidth] = useState(0);
+  const lensWidth = width === 0 ? 0 : (width - 2 * LENS_INSET) / TABS.length;
+  const index = TABS.findIndex((item) => item.tab === current);
+  const pick = useCallback((at: number) => onSelect(TABS[at]?.tab ?? current), [current, onSelect]);
+  const lens = useLens({ count: TABS.length, slot: lensWidth, inset: LENS_INSET, index, onPick: pick });
+  const shown = lens.hover ?? index;
+
   return (
-    <Glass edge="top" under={under} style={[styles.bar, { paddingBottom: 8 + insets.bottom }]} accessibilityRole="tablist">
-      {TABS.map(({ tab, label, icon }) => {
-        const on = tab === current;
-        return (
-          // Press feedback only: switching tabs itself never animates (peers, not depth).
-          <PressableScale
-            key={tab}
-            onPress={() => onSelect(tab)}
-            // A small icon and label: a deeper sink than a row so it reads at this size.
-            scale={0.92}
-            style={styles.tab}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-            accessibilityLabel={label()}
-          >
-            {/* Over glass the resting tabs take the muted ink, not the faint one: they stay legible over any row. */}
-            {icon(on ? colors.tint : colors.fgMuted)}
-            <Text style={on ? styles.textOn : styles.text}>{label()}</Text>
-            {tab === "sessions" && badge > 0 ? (
-              <View style={styles.badge}>
-                <Text style={styles.badgeText}>{badge}</Text>
-              </View>
+    <GestureDetector gesture={lens.gesture}>
+      <GlassPanel
+        target={target}
+        radius={CAPSULE / 2}
+        under={under}
+        onLevel={setLevel}
+        style={[styles.bar, { bottom: GAP + insets.bottom }]}
+        accessibilityRole="tablist"
+        onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      >
+        {lensWidth > 0 ? (
+          <Animated.View pointerEvents="none" style={[styles.lens, { width: lensWidth }, lens.style]}>
+            {level === "liquid" ? (
+              <GlassBackdrop
+                target={target}
+                look={{ ...LOOKS.drop, rimColor: colors.lensRim }}
+                cornerRadius={LENS_RADIUS}
+                fill={colors.bg}
+                onLevel={ignoreLevel}
+                style={StyleSheet.absoluteFill}
+              />
             ) : null}
-          </PressableScale>
-        );
-      })}
-    </Glass>
+            <View style={[StyleSheet.absoluteFill, styles.lensTint]} />
+          </Animated.View>
+        ) : null}
+        <View style={styles.tabs}>
+          {TABS.map(({ tab, label, icon }, at) => {
+            const on = at === shown;
+            return (
+              <PressableScale
+                key={tab}
+                onPress={() => {
+                  lens.moveTo(at);
+                  onSelect(tab);
+                }}
+                // A small icon and label: a deeper sink than a row so it reads at this size.
+                scale={0.92}
+                style={styles.tab}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: tab === current }}
+                accessibilityLabel={label()}
+              >
+                {icon(on ? colors.tint : colors.fgMuted, on)}
+                {tab === "sessions" && badge > 0 ? (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{badge}</Text>
+                  </View>
+                ) : null}
+              </PressableScale>
+            );
+          })}
+        </View>
+      </GlassPanel>
+    </GestureDetector>
   );
 }
 
 function createStyles(c: Palette) {
-  const text = { fontFamily: SANS, fontSize: 10.5, lineHeight: 13, fontWeight: "500", color: c.fgMuted } as const;
   return {
-    bar: {
+    bar: { position: "absolute", left: SIDE, right: SIDE, height: CAPSULE },
+    lens: { position: "absolute", top: LENS_INSET, bottom: LENS_INSET, left: 0, borderRadius: LENS_RADIUS, overflow: "hidden" },
+    lensTint: { backgroundColor: c.lens },
+    tabs: { flex: 1, flexDirection: "row", paddingHorizontal: LENS_INSET },
+    tab: { flex: 1, alignItems: "center", justifyContent: "center" },
+    // On the icon's top right, ringed in the capsule's colour so it stays crisp over any tint.
+    badge: {
       position: "absolute",
-      left: 0,
-      right: 0,
-      bottom: 0,
-      flexDirection: "row",
-      justifyContent: "space-around",
-      paddingTop: 8,
+      top: 8,
+      left: "50%",
+      marginLeft: 6,
+      minWidth: 18,
+      height: 18,
+      paddingHorizontal: 5,
+      borderRadius: 9,
+      borderWidth: 2,
+      borderColor: c.capsule,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: c.badge,
     },
-    tab: { minWidth: 72, alignItems: "center", gap: 3 },
-    text,
-    textOn: { ...text, color: c.tint },
-    badge: { position: "absolute", top: -4, left: 42, minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: c.badge },
-    badgeText: { fontFamily: SANS, fontSize: 11, lineHeight: 14, fontWeight: "600", color: "#ffffff" },
+    badgeText: { fontFamily: SANS, fontSize: 10, lineHeight: 12, fontWeight: "600", color: "#ffffff" },
   } as const;
 }

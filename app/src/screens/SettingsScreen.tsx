@@ -1,13 +1,16 @@
 import formLicense from "../../vendor/omp-form/license.json";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Alert, Linking, Switch, Text, View } from "react-native";
+import { Alert, Linking, Text, View } from "react-native";
 import Reanimated, { type SharedValue } from "react-native-reanimated";
 import { Spinner } from "../components/brand";
 import { BackGlyph, CheckGlyph } from "../components/icons";
 import { LargeTitle, PageBar, usePageScroll, usePageTop } from "../components/LargeTitle";
+import { GlassTarget } from "../../modules/omp-glass/src";
 import { TAB_BAR_HEIGHT } from "../components/TabBar";
 import { Button, Group, IconButton, Row, SectionHeader } from "../components/ui";
+import { Segmented, Toggle } from "../components/controls";
+import { useLanguage } from "../i18n/native.ts";
 import { t, type LanguagePreference } from "../i18n/index.ts";
 import { RELEASES_PAGE } from "../releases";
 import type { AppearancePreference } from "../storage";
@@ -48,7 +51,7 @@ const LANGUAGE_NAMES = { en: "English", "zh-CN": "中文" } as const;
 const LANGUAGE_CHOICES: readonly LanguagePreference[] = ["system", "zh-CN", "en"];
 const APPEARANCE_CHOICES: readonly AppearancePreference[] = ["system", "dark", "light"];
 
-export function SettingsScreen({
+function SettingsScreenImpl({
   notifications,
   language,
   onLanguage,
@@ -65,6 +68,8 @@ export function SettingsScreen({
   apkUpdate,
   under,
 }: Props): ReactNode {
+  // Memoized on its props: the language is read through t(), so subscribe to it here.
+  useLanguage();
   const styles = useStyles(createStyles);
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -73,6 +78,7 @@ export function SettingsScreen({
   const showBattery = notifications === "on" && batteryRestricted;
   return (
     <View style={styles.root}>
+      <GlassTarget ref={page.target} style={styles.page}>
       <Reanimated.ScrollView
         {...page.props}
         contentContainerStyle={[styles.content, { paddingTop: top, paddingBottom: (onBack === undefined ? TAB_BAR_HEIGHT : 0) + 24 + insets.bottom }]}
@@ -86,14 +92,11 @@ export function SettingsScreen({
             detail={notifications === "unsupported" ? t("settings.notifications.unsupported") : undefined}
             last={notifications !== "denied" && !showBattery}
             trailing={
-              <Switch
+              <Toggle
                 value={notifications === "on"}
                 disabled={notifications === "unsupported"}
-                onValueChange={onToggleNotifications}
-                trackColor={{ false: colors.selected, true: colors.sysGreen }}
-                thumbColor="#ffffff"
-                ios_backgroundColor={colors.selected}
-                accessibilityLabel={t("settings.notifications.a11y")}
+                onChange={onToggleNotifications}
+                label={t("settings.notifications.a11y")}
               />
             }
           />
@@ -120,7 +123,7 @@ export function SettingsScreen({
                 title={t("settings.live.title")}
                 detail={live === "on" ? t("settings.live.on") : live === "off" ? t("settings.live.off") : t("settings.live.unsupported")}
                 last={live !== "off"}
-                trailing={live === "on" ? <CheckGlyph size={16} color={colors.sysGreen} /> : undefined}
+                trailing={live === "on" ? <CheckGlyph size={16} color={colors.fg} /> : undefined}
               />
               {live === "off" ? (
                 <View style={styles.action}>
@@ -132,19 +135,8 @@ export function SettingsScreen({
         ) : null}
 
         <SectionHeader title={t("settings.appearance.section")} />
-        <Group>
-          {APPEARANCE_CHOICES.map((choice, index) => (
-            <Row
-              key={choice}
-              title={t(`settings.appearance.${choice}`)}
-              trailing={choice === appearance ? <CheckGlyph size={16} color={colors.tint} /> : undefined}
-              chevron={false}
-              selected={choice === appearance}
-              last={index === APPEARANCE_CHOICES.length - 1}
-              onPress={() => onAppearance(choice)}
-            />
-          ))}
-        </Group>
+        {/* Three looks, one choice: a segmented control. */}
+        <Segmented options={APPEARANCE_CHOICES.map((choice) => ({ key: choice, label: t(`settings.appearance.${choice}`) }))} value={appearance} onChange={onAppearance} />
 
         <SectionHeader title={t("settings.language.section")} />
         <Group>
@@ -152,7 +144,7 @@ export function SettingsScreen({
             <Row
               key={choice}
               title={choice === "system" ? t("settings.language.system") : LANGUAGE_NAMES[choice]}
-              trailing={choice === language ? <CheckGlyph size={16} color={colors.tint} /> : undefined}
+              trailing={choice === language ? <CheckGlyph size={18} color={colors.fg} /> : undefined}
               chevron={false}
               selected={choice === language}
               last={index === LANGUAGE_CHOICES.length - 1}
@@ -188,13 +180,15 @@ export function SettingsScreen({
           />
         </Group>
       </Reanimated.ScrollView>
+      </GlassTarget>
       <PageBar
         y={page.y}
+        target={page.target}
         title={t("settings.title")}
         left={
           onBack !== undefined ? (
             <IconButton onPress={onBack} label={t("common.back")}>
-              <BackGlyph size={24} color={colors.tint} />
+              <BackGlyph size={24} color={colors.fg} />
             </IconButton>
           ) : undefined
         }
@@ -206,6 +200,7 @@ export function SettingsScreen({
 function createStyles(c: Palette) {
   return {
     root: { flex: 1, backgroundColor: c.bg },
+    page: { flex: 1 },
     content: { width: "100%", maxWidth: 600, alignSelf: "center", paddingHorizontal: 16 },
     action: { paddingHorizontal: 12, paddingBottom: 12 },
     gap: { height: 24 },
@@ -216,3 +211,6 @@ function createStyles(c: Palette) {
     version: { fontFamily: MONO, fontSize: 12, lineHeight: 16, color: c.fgFaint },
   } as const;
 }
+
+/** A tab page: rendered again only when its own props change, not on every switch of tab. */
+export const SettingsScreen = memo(SettingsScreenImpl);

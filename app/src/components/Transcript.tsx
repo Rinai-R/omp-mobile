@@ -43,6 +43,7 @@ import { editDiff } from "../diff";
 import { imageUri, relayImageUri } from "../media";
 import { resultText } from "../messages";
 import { t } from "../i18n/index.ts";
+import { useLanguage } from "../i18n/native.ts";
 import {
   activityKinds,
   activityLabel,
@@ -59,12 +60,12 @@ import {
   type Step,
   type ToolKind,
 } from "../rows";
-import { MONO, SANS, SCALE, radius, type, useColors, useStyles, type Palette } from "../theme";
+import { MONO, SANS, SCALE, radius, useColors, useStyles, type Palette } from "../theme";
 import type { ImagePart, Machine, MessageItem, NoticeItem, ToolItem } from "../types";
 import { isAgentCall } from "../subagents";
 import { SubagentLinks } from "./SubagentLinks";
 import { FileStrip } from "./FileCards";
-import { BrandMark, GradientFill, Orb, ShimmerText, Spinner, useEnter, usePulse } from "./brand";
+import { BrandMark, Orb, ShimmerText, Spinner, useEnter, usePulse } from "./brand";
 import {
   AgentsGlyph,
   CheckGlyph,
@@ -200,6 +201,8 @@ interface RowProps {
 }
 
 function TranscriptRowImpl({ row, machine, cwd, animate, onOpenStep }: RowProps): ReactNode {
+  // Memoized on its row: the language is the one change from outside it renders again for.
+  useLanguage();
   const { folded } = useContext(FoldContext);
   const flight = useContext(FlightContext);
   // Decided once, as the row mounts: the message just sent (the optimistic copy) lands here instead of playing the entrance.
@@ -570,7 +573,6 @@ export function Thumbs({
 /** The user's message: images above, then a tinted bubble, both on the right. A long press opens its actions. */
 function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Machine; flight?: SendFlight }): ReactNode {
   const styles = useStyles(createStyles);
-  const colors = useColors();
   const action = useContext(MessageActionContext);
   const hasText = item.text.trim() !== "";
   // The actions offer Copy, so the bubble gives up text selection, which would take the long press.
@@ -583,7 +585,6 @@ function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Ma
       style={item.local === true ? [styles.bubble, styles.bubbleSending] : styles.bubble}
       accessibilityHint={actionable ? t("fork.messageHint") : undefined}
     >
-      <GradientFill colors={[colors.userA, colors.userB]} />
       <Text style={styles.bubbleText} selectable={!actionable} maxFontSizeMultiplier={SCALE.body}>
         {item.text.trim()}
       </Text>
@@ -641,7 +642,6 @@ const USER_INDENT = 48;
  */
 export function SendFlightLayer({ flight }: { flight: SendFlight }): ReactNode {
   const styles = useStyles(createStyles);
-  const colors = useColors();
   const { width } = useWindowDimensions();
   const [shown, setShown] = useState<Shown | null>(null);
   useEffect(() => {
@@ -682,9 +682,7 @@ export function SendFlightLayer({ flight }: { flight: SendFlight }): ReactNode {
         {shown !== null ? (
           // Keyed, so each flight's text reports its layout, which is what lets the flight show.
           <View key={shown.id} style={styles.flightBody} onLayout={() => id !== undefined && flight.drawn(id)}>
-            <Reanimated.View style={[styles.flightSkin, skin]}>
-              <GradientFill colors={[colors.userA, colors.userB]} />
-            </Reanimated.View>
+            <Reanimated.View style={[styles.flightSkin, skin]} />
             <Text style={styles.bubbleText} maxFontSizeMultiplier={SCALE.body}>
               {shown.text}
             </Text>
@@ -880,9 +878,8 @@ function ActivityRow({
               <ThinkingRow key={value.item.id} item={value.item} />
             ) : (
               <View key={value.tools[0]!.id} style={styles.toolGroup}>
-                {value.tools.map((tool, index) => (
+                {value.tools.map((tool) => (
                   <Fragment key={tool.id}>
-                    {index > 0 ? <View style={styles.toolSep} /> : null}
                     <ToolRow tool={tool} cwd={cwd} onOpen={onOpenStep} />
                   </Fragment>
                 ))}
@@ -951,8 +948,7 @@ function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (
         accessibilityLabel={t("common.pair", { label: `${title} ${summary ?? ""}`.trim(), value: t(`step.status.${tool.status}`) })}
       >
         <View style={failed ? styles.tileErr : styles.tile}>
-          {running ? <GradientFill radius={8} /> : null}
-          <KindGlyph kind={kind} size={14} color={running ? "#ffffff" : failed ? colors.err : colors.tileFg} />
+          {running ? <Spinner size={12} color={colors.fgMuted} /> : <KindGlyph kind={kind} size={14} color={failed ? colors.err : colors.fgFaint} />}
         </View>
         <View style={styles.toolText}>
           {running ? (
@@ -1267,15 +1263,8 @@ function createStyles(c: Palette) {
   const diffLine = { ...mono, paddingHorizontal: 14 } as const;
   const dot = { width: 6, height: 6, borderRadius: 3, marginTop: 7, backgroundColor: c.fgGhost } as const;
   const line = { flexDirection: "row", alignItems: "center", minHeight: LINE, alignSelf: "stretch" } as const;
-  const bubbleShape = {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 8,
-    borderWidth: 1,
-    borderColor: c.userBorder,
-    overflow: "hidden",
-  } as const;
+  // The user's message: a solid dark grey pill-ish bubble with white text, the one dark shape in the flow.
+  const bubbleShape = { borderRadius: 20, backgroundColor: c.userBubble, overflow: "hidden" } as const;
 
   return {
     pressed: { backgroundColor: c.hover },
@@ -1299,13 +1288,13 @@ function createStyles(c: Palette) {
     userRow: { alignItems: "flex-end", gap: 8, paddingLeft: USER_INDENT },
     bubbleSending: { opacity: 1 - SENDING_DIM },
     sending: { fontFamily: SANS, fontSize: 11.5, lineHeight: 15, color: c.fgFaint, marginTop: -4, marginRight: 6 },
-    bubble: { ...bubbleShape, maxWidth: "100%", paddingHorizontal: 16, paddingVertical: 12 },
-    bubbleText: { fontFamily: SANS, fontSize: 15, lineHeight: 22, fontWeight: "400", color: c.fg },
+    bubble: { ...bubbleShape, maxWidth: "100%", paddingHorizontal: 14, paddingVertical: 9 },
+    bubbleText: { fontFamily: SANS, fontSize: 15, lineHeight: 21, fontWeight: "400", color: c.fgOnUser },
     // The flying copy, over everything (elevation too: Android draws raised siblings, like the glass bars, above later ones).
     flightHost: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 },
     flight: { position: "absolute", left: 0, top: 0, transformOrigin: "left top" },
     // The bubble's text box (padding plus border); its shape is drawn by a skin that fades in.
-    flightBody: { paddingHorizontal: 17, paddingVertical: 13 },
+    flightBody: { paddingHorizontal: 14, paddingVertical: 9 },
     flightSkin: { ...StyleSheet.absoluteFill, ...bubbleShape },
 
     reply: { gap: 10 },
@@ -1322,18 +1311,17 @@ function createStyles(c: Palette) {
     },
     caret: { fontFamily: SANS, color: c.accentV },
 
-    toolGroup: { borderRadius: radius.lg, backgroundColor: c.group, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, overflow: "hidden" },
-    // Inset like an iOS grouped list: the hairline starts after the tile (padding 12 + tile 28 + gap 12).
-    toolSep: { height: StyleSheet.hairlineWidth, marginLeft: 52, backgroundColor: c.separator },
+    // Tools read as process lines, not cards: an icon, the action and its argument on one 30 px line.
+    toolGroup: {},
     toolRowRun: { backgroundColor: c.dark ? "#00dbe412" : "#00a8b00d" },
-    toolLine: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48, paddingVertical: 10, paddingHorizontal: 12 },
-    tile: { width: 28, height: 28, borderRadius: 8, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: c.tile },
-    tileErr: { width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: c.errSoft },
+    toolLine: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30, paddingVertical: 4 },
+    tile: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
+    tileErr: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
     // Title and path share a line when the path fits; otherwise the path wraps beneath, one line, ellipsized.
     toolText: { flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 },
-    toolTitle: { ...type.bodyMedium, color: c.fg, flexShrink: 1 },
-    toolSummary: { ...type.mono, color: c.fgFaint, flexShrink: 1, maxWidth: "100%" },
-    toolBody: { paddingHorizontal: 8, paddingBottom: 8, marginTop: -4 },
+    toolTitle: { fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "500", color: c.fgMuted, flexShrink: 1 },
+    toolSummary: { fontFamily: MONO, fontSize: 12, lineHeight: 18, color: c.fgFaint, flexShrink: 1, maxWidth: "100%" },
+    toolBody: { paddingLeft: 24, paddingBottom: 6 },
 
     line,
     lead: { width: 16, height: 16, marginRight: 6, alignItems: "center", justifyContent: "center" },

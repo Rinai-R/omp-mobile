@@ -16,7 +16,8 @@ import {
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { parseInline, parseMarkdown, type Align, type Block, type Inline, type ListItem } from "../markdown";
 import { columnWidths, shrinkColumns, type Run } from "../tableLayout";
-import { t } from "../i18n/index.ts";
+import { t, type Language } from "../i18n/index.ts";
+import { useLanguage } from "../i18n/native.ts";
 import { SANS, MONO, SCALE, radius, useColors, useStyles, type Palette } from "../theme";
 import { CheckGlyph, CopyGlyph, WrapGlyph } from "./icons";
 
@@ -39,6 +40,8 @@ interface Context {
   dim?: boolean;
   /** Inside a list item: a nested list sits close under the item's text. */
   inItem?: boolean;
+  /** The app's language: a change renders the blocks again (their labels are translated). */
+  language: Language;
 }
 
 /** A cell's inline nodes as runs of text and code, for sizing its column. */
@@ -191,6 +194,7 @@ const BlockView = memo(
   BlockViewImpl,
   (prev, next) =>
     prev.ctx.styles === next.ctx.styles &&
+    prev.ctx.language === next.ctx.language &&
     prev.ctx.quoted === next.ctx.quoted &&
     prev.ctx.inItem === next.ctx.inItem &&
     prev.ctx.dim === next.ctx.dim &&
@@ -490,7 +494,8 @@ function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }
 function MarkdownImpl({ text, caret, variant = "reply" }: { text: string; caret?: ReactNode; variant?: MarkdownVariant }): ReactNode {
   const styles = useStyles(variant === "thought" ? createThoughtStyles : createReplyStyles);
   const blocks = useMemo(() => parseMarkdown(text), [text]);
-  const ctx = useMemo<Context>(() => ({ styles, quoted: false }), [styles]);
+  const language = useLanguage();
+  const ctx = useMemo<Context>(() => ({ styles, quoted: false, language }), [styles, language]);
   return (
     <View>
       <Blocks blocks={blocks} ctx={ctx} tail={caret} />

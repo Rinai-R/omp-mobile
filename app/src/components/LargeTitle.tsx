@@ -1,4 +1,4 @@
-import { useCallback, useRef, type ReactNode } from "react";
+import { useCallback, useRef, type ReactNode, type RefObject } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
   Extrapolation,
@@ -12,13 +12,15 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SCALE, type as typeScale, useStyles, type Palette } from "../theme";
-import { Glass } from "./Glass";
+import { GLASS_BUTTON, GlassPanel, ScrollEdge } from "./Glass";
 import { PressableScale } from "./ui";
 
-/** The glass top bar's height under the status bar: the large title's page starts below it. */
+/** The top bar's height under the status bar: the large title's page starts below it. */
 export const BAR_HEIGHT = 44;
-/** Scroll over which the bar's material arrives: invisible at the top of the page, solid glass 40 px in. */
+/** Scroll over which the scroll edge arrives: not there at the top of the page, fully 40 px in. */
 const MATERIAL_AFTER = 40;
+/** How far below the bar the page keeps dissolving into the screen's top. */
+const EDGE_RUN = 28;
 /** The large title fades out as it passes under the bar; the inline title fades in as it finishes. */
 const LARGE_FADE: readonly [number, number] = [6, 38];
 const INLINE_FADE: readonly [number, number] = [30, 48];
@@ -29,7 +31,8 @@ const PULL_HALF = 80;
 /**
  * A large-title page's scroll, on the UI thread: `y` drives the title's
  * collapse, `under` how much content runs on under a bottom bar (the tab bar's
- * hairline). Spread `props` on an `Animated.ScrollView`.
+ * hairline). Spread `props` on an `Animated.ScrollView`, and put it in a
+ * `GlassTarget` with `ref={target}`: the page bar's glass shows it.
  * @param under - a shared value to write it to; the tab bar reads the current tab's.
  */
 export function usePageScroll(under?: SharedValue<number>) {
@@ -37,6 +40,7 @@ export function usePageScroll(under?: SharedValue<number>) {
   const own = useSharedValue(0);
   const below = under ?? own;
   const sizes = useRef({ content: 0, view: 0 });
+  const target = useRef<View>(null);
   const onScroll = useAnimatedScrollHandler(
     (event) => {
       y.set(event.contentOffset.y);
@@ -62,7 +66,7 @@ export function usePageScroll(under?: SharedValue<number>) {
     },
     [measured],
   );
-  return { y, props: { onScroll, scrollEventThrottle: 16, onLayout, onContentSizeChange } };
+  return { y, target, props: { onScroll, scrollEventThrottle: 16, onLayout, onContentSizeChange } };
 }
 
 /** How far a large-title page's content starts below the screen's top: the status bar and the glass bar. */
@@ -71,17 +75,21 @@ export function usePageTop(): number {
 }
 
 /**
- * The glass bar over a large-title page: at the top of the page it is not
- * there at all (no tint); over the first 40 px of scroll the material
- * arrives, and the inline title fades in as the large one finishes passing under.
+ * The top of a large-title page: no bar. At the top of the page there is
+ * nothing; over the first 40 px of scroll a scroll edge arrives (the page
+ * dissolves into the screen's top) and the inline title fades in as the
+ * large one finishes passing under. Actions float on it as capsules of
+ * glass. `target` is the page's content (a `GlassTarget` beside the bar).
  */
 export function PageBar({
   y,
+  target,
   title,
   left,
   right,
 }: {
   y: SharedValue<number>;
+  target: RefObject<View | null>;
   title: string;
   left?: ReactNode;
   right?: ReactNode;
@@ -91,8 +99,9 @@ export function PageBar({
   const material = useDerivedValue(() => interpolate(y.get(), [0, MATERIAL_AFTER], [0, 1], Extrapolation.CLAMP));
   const inline = useAnimatedStyle(() => ({ opacity: interpolate(y.get(), INLINE_FADE, [0, 1], Extrapolation.CLAMP) }));
   return (
-    <Glass edge="bottom" material={material} style={[styles.bar, { height: insets.top + BAR_HEIGHT, paddingTop: insets.top }]}>
-      <View style={styles.side}>{left}</View>
+    <View pointerEvents="box-none" style={[styles.bar, { height: insets.top + BAR_HEIGHT, paddingTop: insets.top }]}>
+      <ScrollEdge edge="top" height={insets.top + BAR_HEIGHT + EDGE_RUN} presence={material} />
+      <View style={styles.side}>{left === undefined ? null : <GlassPanel target={target} radius={GLASS_BUTTON / 2}><View style={styles.actions}>{left}</View></GlassPanel>}</View>
       {/* The large title is the heading; this copy is only its collapsed form. */}
       <Animated.Text
         style={[styles.inline, inline]}
@@ -103,8 +112,10 @@ export function PageBar({
       >
         {title}
       </Animated.Text>
-      <View style={[styles.side, styles.sideEnd]}>{right}</View>
-    </Glass>
+      <View style={[styles.side, styles.sideEnd]}>
+        {right === undefined ? null : <GlassPanel target={target} radius={GLASS_BUTTON / 2}><View style={styles.actions}>{right}</View></GlassPanel>}
+      </View>
+    </View>
   );
 }
 
@@ -168,8 +179,9 @@ function createStyles(c: Palette) {
   return {
     bar: { position: "absolute", top: 0, left: 0, right: 0, flexDirection: "row", alignItems: "center" },
     // Equal sides keep the inline title centred on the screen whatever the actions.
-    side: { width: 92, flexDirection: "row", alignItems: "center", paddingHorizontal: 4 },
+    side: { width: 100, flexDirection: "row", alignItems: "center", paddingHorizontal: 12 },
     sideEnd: { justifyContent: "flex-end" },
+    actions: { flexDirection: "row", alignItems: "center", height: GLASS_BUTTON },
     inline: { flex: 1, ...typeScale.inlineTitle, color: c.fg, textAlign: "center" },
     block: { alignSelf: "flex-start", maxWidth: "100%", paddingHorizontal: 20, paddingTop: 2, paddingBottom: 14, transformOrigin: "left center" },
     press: { alignSelf: "flex-start", maxWidth: "100%" },
