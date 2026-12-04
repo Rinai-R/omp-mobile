@@ -15,5 +15,7 @@ under the MIT License; see app/vendor/dsh-remote/LICENSE and daemon/vendor/LICEN
 app/modules/omp-glass adapts the rounded-rect SDF and refraction profile of AndroidLiquidGlass
 (Copyright 2025 Kyant) under the Apache License 2.0.
 
+The pin icon in app/src/components/icons.tsx is from Lucide (Copyright (c) Lucide Contributors), under the ISC License.
+
 app/vendor/omp-form and daemon/vendor/omp-form contain adapted oh-my-pi form code
 under the MIT License. See their LICENSE and SOURCE.json files.

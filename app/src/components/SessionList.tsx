@@ -196,9 +196,12 @@ export function SessionRow({
       accessibilityLabel={t("common.pair", {
         label: session.title,
         value: [
-          running ? t("session.running") : waiting ? t("session.waiting") : locked ? heldDetail(session.owner) : when,
+          waiting ? t("session.waiting") : running ? t("session.running") : done ? t("session.done") : undefined,
           folderOf(session.cwd),
+          running ? undefined : locked ? heldDetail(session.owner) : when,
+          locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
           session.via === "herdr" ? t("session.viaHerdr") : undefined,
+          pinned ? t("session.pinned") : undefined,
         ]
           .filter(Boolean)
           .join(" · "),

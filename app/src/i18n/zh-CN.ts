@@ -400,6 +400,7 @@ export const zhCN: Record<Key, Message> = {
   "session.waitingTag": "待审批",
   "session.terminalTag": "终端",
   "session.done": "已完成",
+  "session.pinned": "已置顶",
   "session.waiting": "等你回复",
   "session.running": "运行中",
   "session.answer": "待回复",

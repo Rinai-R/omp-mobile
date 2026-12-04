@@ -27,7 +27,7 @@ import { RemoteServerError } from "../relay/server";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import type { Machine } from "../types";
 import { Spinner } from "./brand";
-import { BackGlyph, CheckGlyph, ChevronGlyph, ComputerGlyph, CopyGlyph, GlobeGlyph, QrGlyph, TerminalGlyph } from "./icons";
+import { BackGlyph, CheckGlyph, ComputerGlyph, CopyGlyph, GlobeGlyph, QrGlyph, TerminalGlyph } from "./icons";
 import { PairSuccess } from "./PairSuccess";
 import { RelayPairingCard, useRelayPairing } from "./RelayPairing";
 import { Button, Field, Group, Row, Sheet, StateDot } from "./ui";

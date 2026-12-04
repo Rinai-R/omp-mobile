@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { age, attentionCount, folderOf, groupSessions, matches } from "../src/sessionGroups.ts";
+import { age, attentionCount, folderOf, groupSessions, isDone, matches } from "../src/sessionGroups.ts";
 
 const NOW = new Date(2026, 9, 24, 15, 0, 0).getTime();
 const HOUR = 3_600_000;
@@ -69,6 +69,17 @@ test("pinned sessions come under what needs the user; done ones stopped after wo
       ["today", ["quiet", "never-seen"]],
     ],
   );
+});
+
+test("done compares the computer's own times only; a session being looked at is never done", () => {
+  const at = NOW - HOUR;
+  const seen = new Map([["x", at]]);
+  assert.equal(isDone(s("x", { updatedAt: at }), seen), false, "nothing since it was seen");
+  assert.equal(isDone(s("x", { updatedAt: at + 1 }), seen), true, "any later update is new work");
+  assert.equal(isDone(s("x", { updatedAt: at + 1, status: "streaming" }), seen), false, "still running");
+  assert.equal(isDone(s("x", { updatedAt: at + 1, waiting: 1 }), seen), false, "waiting on the user");
+  assert.equal(isDone(s("x", { updatedAt: NOW }), new Map([["x", -1]])), false, "open, or just left: seen up to the next list");
+  assert.equal(isDone(s("x", { updatedAt: NOW }), new Map()), false, "never seen");
 });
 
 test("search needs every word in the title, directory or model", () => {

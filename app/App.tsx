@@ -499,6 +499,8 @@ export default function App(): ReactNode {
 
   // How much of each tab's page runs on under the tab bar: its shadow while that tab is current.
   const pager = useRef<TabPagerHandle>(null);
+  /** The tab a tap sent the strip to, until React has rendered it: a second quick tap is measured against it. */
+  const headingTab = useRef<Tab | null>(null);
   const tabUnder = { sessions: useSharedValue(0), computers: useSharedValue(0), settings: useSharedValue(0) };
   /** The tabs' pages, which the tab bar's glass blurs. */
   const tabPages = useRef<View | null>(null);
@@ -577,9 +579,11 @@ export default function App(): ReactNode {
   } else if (route.base.kind === "home") {
     const home = route.base;
     const tab = home.tab;
+    if (headingTab.current === tab) headingTab.current = null;
     // The strip slides on the UI thread now; the change of tab renders after, as a transition React may spread out.
     const selectTab = (next: Tab) => {
-      if (next === tab) return;
+      if (next === (headingTab.current ?? tab)) return;
+      headingTab.current = next === tab ? null : next;
       pager.current?.slideTo(TAB_ORDER.indexOf(next));
       startTransition(() => setRoute({ base: { ...home, tab: next, create: undefined }, top: null }));
     };

@@ -5,7 +5,7 @@ import { editDiff } from "../diff";
 import { resultText } from "../messages";
 import { stepStat, stepTarget, stepTitle, thoughtLabel, toolKind, type Step } from "../rows";
 import { isAgentCall } from "../subagents";
-import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
+import { MONO, radius, useColors, useStyles, type Palette } from "../theme";
 import type { Machine, Subagent } from "../types";
 import { t } from "../i18n/index.ts";
 import { useLanguage } from "../i18n/native.ts";

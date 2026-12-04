@@ -24,7 +24,7 @@ private const val TAG = "OmpGlass"
 private enum class Level(val wire: String) { NONE("none"), BLUR("blur"), LIQUID("liquid") }
 
 /**
- * Liquid glass over what a `GlassTargetView` shows behind this view's bounds.
+ * Refracting glass over what a `GlassTargetView` shows behind this view's bounds.
  *
  * The copy of the target is drawn on a node larger than this view by a margin
  * (blur and refraction never reach an edge or a transparent pixel: it is
@@ -37,9 +37,6 @@ private enum class Level(val wire: String) { NONE("none"), BLUR("blur"), LIQUID(
  *    reads richer;
  * then clipped to the rounded rect, and (Android 13+) a rim light is stroked
  * along the edge in `rimColor`, brightest where the edge faces the top left.
- * With `fade` (`top` or `bottom`) the glass is fully there at that side and
- * gone at the other: a scroll edge, where content dissolves under chrome as
- * the blurred copy over it takes over.
  * `onGlassState` reports `none` (no blur: before Android 12, a software
  * canvas, no target, the target not drawn yet), `blur` (Android 12: blur and
  * saturation only) or `liquid`: the bar draws its own tint and rim to match.
@@ -68,9 +65,6 @@ class GlassView(context: Context, appContext: AppContext) : ExpoView(context, ap
   private var offsetX = 0
   private var offsetY = 0
   private val clip = Path()
-  /** 0: none; 1: opaque at the top; 2: opaque at the bottom. */
-  private var fade = 0
-  private val fadePaint = Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN) }
 
   /** The bar or the target moved (a layout, an animation): draw the copy from where they are now. */
   private val preDraw = ViewTreeObserver.OnPreDrawListener {
@@ -134,11 +128,6 @@ class GlassView(context: Context, appContext: AppContext) : ExpoView(context, ap
     invalidate()
   }
 
-  fun setFade(value: String?) {
-    fade = when (value) { "top" -> 1; "bottom" -> 2; else -> 0 }
-    invalidate()
-  }
-
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     viewTreeObserver.addOnPreDrawListener(preDraw)
@@ -197,9 +186,6 @@ class GlassView(context: Context, appContext: AppContext) : ExpoView(context, ap
     }
     // Set on every draw: on Android 12 (API 31) a node does not re-render on its own otherwise.
     node.setRenderEffect(effect(margin.toFloat()))
-    val w = width.toFloat()
-    val h = height.toFloat()
-    if (fade != 0) canvas.saveLayer(0f, 0f, w, h, null)
     canvas.save()
     clip.rewind()
     clip.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), cornerPx, cornerPx, Path.Direction.CW)
@@ -208,14 +194,7 @@ class GlassView(context: Context, appContext: AppContext) : ExpoView(context, ap
     canvas.drawRenderNode(node)
     canvas.restore()
     drawRim(canvas)
-    if (fade != 0) {
-      val solid = Color.BLACK
-      val clear = Color.TRANSPARENT
-      fadePaint.shader = android.graphics.LinearGradient(0f, 0f, 0f, h, if (fade == 1) solid else clear, if (fade == 1) clear else solid, Shader.TileMode.CLAMP)
-      canvas.drawRect(0f, 0f, w, h, fadePaint)
-      canvas.restore()
-    }
-    report(if (lens != null) Level.LIQUID else Level.BLUR, if (lens != null) "liquid glass" else "blur only")
+    report(if (lens != null) Level.LIQUID else Level.BLUR, if (lens != null) "refracting glass" else "blur only")
   }
 
   /** Blur, then the lens (Android 13+), then saturation: a chain applies its inner effect first. */

@@ -40,7 +40,7 @@ import { SubagentScreen } from "../components/Subagents";
 import { isAgentCall } from "../subagents";
 import { ToolSheet } from "../components/ToolSheet";
 import { SendFlightLayer, TranscriptFolds, TranscriptRow } from "../components/Transcript";
-import { Banner, Button, ConfirmSheet, IconButton, Sheet } from "../components/ui";
+import { Banner, Button, ConfirmSheet, Sheet } from "../components/ui";
 import { haptic } from "../haptics";
 import { popIn, popOut } from "../motion";
 import { applyEvent, dropEchoed, localUserMessage, noticeItem, snapshotItems, withStreaming } from "../messages";
@@ -127,9 +127,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const insets = useSafeAreaInsets();
   // Opened, and again on leaving: what it did while on screen is not news in the list ("done").
   useEffect(() => {
-    void markSeen(machine.id, initialSession);
-    return () => void markSeen(machine.id, initialSession);
-  }, [initialSession, machine.id]);
+    void markSeen(machine.id, initialSession.id);
+    return () => void markSeen(machine.id, initialSession.id);
+  }, [initialSession.id, machine.id]);
   const reduced = useReducedMotion();
   const pillIn = useMemo(() => popIn(reduced), [reduced]);
   const pillOut = useMemo(() => popOut(reduced), [reduced]);
@@ -860,18 +860,11 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   /** How far the list is from its newest end; JS reads it to move the list by a row's change in height. */
   const scrollY = useSharedValue(0);
   const awayUI = useSharedValue(false);
-  /** Content under the composer (newest side) and under the header (oldest side), in px: drives the glass hairlines. */
-  const newestEdge = useSharedValue(0);
-  const oldestEdge = useSharedValue(0);
   const contentH = useRef(0);
   const viewH = useRef(0);
   /** The list runs the full height under both glass bars; their measured heights are its insets. */
   const [topH, setTopH] = useState(() => insets.top + 54);
   const [bottomH, setBottomH] = useState(() => insets.bottom + 64);
-  /** The list grew or the screen resized without a scroll: the oldest end moved relative to the view. */
-  const measureOldest = useCallback(() => {
-    oldestEdge.set(Math.max(0, contentH.current - viewH.current - scrollY.get()));
-  }, [oldestEdge, scrollY]);
   /** A row opened or closed on a tap: move the list by what it gained, so the tapped header stays put. */
   const shift = useCallback(
     (delta: number) => {
@@ -926,8 +919,6 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     (event) => {
       const y = event.contentOffset.y;
       scrollY.set(y);
-      newestEdge.set(Math.max(0, y));
-      oldestEdge.set(Math.max(0, event.contentSize.height - event.layoutMeasurement.height - y));
       const isAway = y > NEAR_BOTTOM;
       if (isAway !== awayUI.get()) {
         awayUI.set(isAway);
@@ -1056,11 +1047,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
             scrollEventThrottle={16}
             onLayout={(event) => {
               viewH.current = event.nativeEvent.layout.height;
-              measureOldest();
             }}
             onContentSizeChange={(_, height) => {
               contentH.current = height;
-              measureOldest();
               tryRestore(false);
             }}
             contentContainerStyle={[styles.list, { paddingTop: 16 + bottomH, paddingBottom: 12 + topH }]}

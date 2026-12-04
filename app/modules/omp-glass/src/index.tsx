@@ -22,8 +22,6 @@ export interface GlassLook {
   /** The rim light (`#rrggbbaa`) and its width. */
   rimColor: string;
   rimWidth: number;
-  /** A scroll edge: fully there at this side, gone at the other; omitted: even all over. */
-  fade?: "top" | "bottom";
 }
 
 interface NativeGlassProps extends Omit<GlassLook, "blur"> {

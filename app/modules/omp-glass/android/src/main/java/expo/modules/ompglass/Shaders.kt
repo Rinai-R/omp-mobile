@@ -1,7 +1,7 @@
 package expo.modules.ompglass
 
 /*
- * The AGSL of the liquid glass. The rounded-rect SDF, its gradient and the
+ * The AGSL of the glass. The rounded-rect SDF, its gradient and the
  * circle-map refraction profile are adapted from Kyant's AndroidLiquidGlass
  * (backdrop/internal/Shaders.kt, Copyright 2025 Kyant, Apache License 2.0).
  */

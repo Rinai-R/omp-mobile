@@ -6,7 +6,7 @@ import type { Attachment } from "../attachments";
 import { QUICK, QUICK_CSS, popIn, popOut } from "../motion";
 import { levelLabel } from "../ompText";
 import { t } from "../i18n/index.ts";
-import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
+import { SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { BrandMark } from "./brand";
 import { CameraGlyph, CloseGlyph, ImageGlyph, PlusGlyph, SendGlyph, StopGlyph } from "./icons";
 import { GlassPanel } from "./Glass";

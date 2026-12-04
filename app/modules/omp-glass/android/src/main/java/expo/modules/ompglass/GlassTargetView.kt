@@ -26,6 +26,12 @@ class GlassTargetView(context: Context, appContext: AppContext) : ExpoView(conte
     invalidate()
   }
 
+  override fun onDetachedFromWindow() {
+    // A closed page's recording would hold its display lists until collected.
+    node?.discardDisplayList()
+    super.onDetachedFromWindow()
+  }
+
   override fun dispatchDraw(canvas: Canvas) {
     val node = node
     if (node == null || !canvas.isHardwareAccelerated || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {

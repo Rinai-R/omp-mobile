@@ -39,7 +39,7 @@ export function useLens({ count, slot, inset, index, onPick }: { count: number; 
   const near = useSharedValue(-1);
   const [hover, setHover] = useState<number | null>(null);
   const placed = useRef(false);
-  /** The choice a drag already sent the lens to: when it becomes `index`, the lens is on its way. */
+  /** Where a tap or drag already sent the lens: `index` catching up with it, or with an earlier choice, does not move it. */
   const thrown = useRef<number | null>(null);
 
   useEffect(() => {
@@ -51,9 +51,12 @@ export function useLens({ count, slot, inset, index, onPick }: { count: number; 
       x.set(to);
       return;
     }
-    const dragged = thrown.current === index;
-    thrown.current = null;
-    if (dragged) return;
+    const headed = thrown.current;
+    if (headed !== null) {
+      // Arrived (or an earlier quick choice was rendered while the lens is already headed past it).
+      if (headed === index) thrown.current = null;
+      return;
+    }
     x.set(withSpring(to, SPRING_TAB));
     stretch.set(withSequence(withTiming(STRETCH, STRETCH_OUT), withSpring(1, STRETCH_SETTLE)));
   }, [index, inset, slot, stretch, x]);
@@ -61,8 +64,9 @@ export function useLens({ count, slot, inset, index, onPick }: { count: number; 
   /** Send the lens to a choice now, on a tap, before `index` follows. */
   const moveTo = useCallback(
     (to: number) => {
-      if (slot === 0 || to === index) return;
-      thrown.current = to;
+      // Measured against where it is headed: a second quick tap, before `index` follows the first, still counts.
+      if (slot === 0 || to === (thrown.current ?? index)) return;
+      thrown.current = to === index ? null : to;
       x.set(withSpring(inset + to * slot, SPRING_TAB));
       stretch.set(withSequence(withTiming(STRETCH, STRETCH_OUT), withSpring(1, STRETCH_SETTLE)));
     },

@@ -401,6 +401,7 @@ export const en = {
   "session.waitingTag": "Approve",
   "session.terminalTag": "terminal",
   "session.done": "done",
+  "session.pinned": "pinned",
   "session.waiting": "waiting for you",
   "session.running": "running",
   "session.answer": "answer",

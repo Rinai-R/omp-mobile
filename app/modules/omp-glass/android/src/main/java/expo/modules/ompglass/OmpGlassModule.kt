@@ -4,7 +4,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
- * Liquid glass chrome on Android 12+: `OmpGlassTargetView` records the
+ * Glass chrome on Android 12+: `OmpGlassTargetView` records the
  * content under the chrome, `OmpGlassView` draws that recording blurred,
  * bent at the rim and lit (Android 13+), behind a bar. Our own small
  * implementation instead of expo-blur's BlurView 3.1.0, so every step is ours
@@ -33,7 +33,6 @@ class OmpGlassModule : Module() {
       Prop("saturation") { view: GlassView, value: Float -> view.setSaturation(value) }
       Prop("rimColor") { view: GlassView, color: String? -> view.setRimColor(color) }
       Prop("rimWidth") { view: GlassView, dp: Float -> view.setRimWidth(dp) }
-      Prop("fade") { view: GlassView, fade: String? -> view.setFade(fade) }
     }
   }
 }

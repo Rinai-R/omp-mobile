@@ -60,12 +60,12 @@ import {
   type Step,
   type ToolKind,
 } from "../rows";
-import { MONO, SANS, SCALE, radius, type, useColors, useStyles, type Palette } from "../theme";
+import { MONO, SANS, SCALE, radius, useColors, useStyles, type Palette } from "../theme";
 import type { ImagePart, Machine, MessageItem, NoticeItem, ToolItem } from "../types";
 import { isAgentCall } from "../subagents";
 import { SubagentLinks } from "./SubagentLinks";
 import { FileStrip } from "./FileCards";
-import { BrandMark, GradientFill, Orb, ShimmerText, Spinner, useEnter, usePulse } from "./brand";
+import { BrandMark, Orb, ShimmerText, Spinner, useEnter, usePulse } from "./brand";
 import {
   AgentsGlyph,
   CheckGlyph,
@@ -573,7 +573,6 @@ export function Thumbs({
 /** The user's message: images above, then a tinted bubble, both on the right. A long press opens its actions. */
 function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Machine; flight?: SendFlight }): ReactNode {
   const styles = useStyles(createStyles);
-  const colors = useColors();
   const action = useContext(MessageActionContext);
   const hasText = item.text.trim() !== "";
   // The actions offer Copy, so the bubble gives up text selection, which would take the long press.
@@ -643,7 +642,6 @@ const USER_INDENT = 48;
  */
 export function SendFlightLayer({ flight }: { flight: SendFlight }): ReactNode {
   const styles = useStyles(createStyles);
-  const colors = useColors();
   const { width } = useWindowDimensions();
   const [shown, setShown] = useState<Shown | null>(null);
   useEffect(() => {
@@ -880,7 +878,7 @@ function ActivityRow({
               <ThinkingRow key={value.item.id} item={value.item} />
             ) : (
               <View key={value.tools[0]!.id} style={styles.toolGroup}>
-                {value.tools.map((tool, index) => (
+                {value.tools.map((tool) => (
                   <Fragment key={tool.id}>
                     <ToolRow tool={tool} cwd={cwd} onOpen={onOpenStep} />
                   </Fragment>

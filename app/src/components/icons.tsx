@@ -333,17 +333,8 @@ export function ChevronUpGlyph({ size = 16, color }: GlyphProps): ReactNode {
   );
 }
 
-/** Two arrows chasing round: check again. */
-export function RefreshGlyph({ size = 20, color }: GlyphProps): ReactNode {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 20 20" fill="none">
-      <Path d="M16 10a6 6 0 0 1-10.4 4.1M4 10a6 6 0 0 1 10.4-4.1" stroke={color} {...STROKE} strokeWidth={1.5} />
-      <Path d="M14.5 2.8v3.3h-3.3M5.5 17.2v-3.3h3.3" stroke={color} {...STROKE} strokeWidth={1.5} />
-    </Svg>
-  );
-}
 
-/** A pushpin (Lucide's `pin`, ISC): pinned to the top. */
+/** A pushpin: pinned to the top. */
 export function PinGlyph({ size = 16, color }: GlyphProps): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">

@@ -9,7 +9,11 @@ import type { SessionSummary } from "./types";
  */
 export interface SessionMarks {
   pinned: ReadonlySet<string>;
-  /** When each session was last seen (opened, or first listed): `updatedAt` past it means new work. */
+  /**
+   * The session's `updatedAt` (the computer's clock) when it was last seen: first listed, or opened.
+   * `SEEN_NEXT`: it is open, or was just left; the next list's `updatedAt` is what was seen.
+   * `updatedAt` past it means new work.
+   */
   seen: ReadonlyMap<string, number>;
 }
 
@@ -17,6 +21,9 @@ interface Stored {
   pinned: string[];
   seen: Record<string, number>;
 }
+
+/** Seen up to whatever the next list says: the phone's own clock is never compared with the computer's. */
+export const SEEN_NEXT = -1;
 
 const EMPTY: SessionMarks = { pinned: new Set(), seen: new Map() };
 const keyOf = (machineId: string) => `omp-mobile.marks.${machineId}`;
@@ -84,18 +91,20 @@ export async function togglePin(machineId: string, sessionId: string): Promise<v
   commit(machineId, { ...marks, pinned });
 }
 
-/** The session was looked at now: whatever it did before is no longer news. */
-export async function markSeen(machineId: string, session: Pick<SessionSummary, "id" | "updatedAt">): Promise<void> {
+/** The session is being looked at, or was just left: whatever it did until the next list is no longer news. */
+export async function markSeen(machineId: string, sessionId: string): Promise<void> {
   const marks = await load(machineId);
+  if (marks.seen.get(sessionId) === SEEN_NEXT) return;
   const seen = new Map(marks.seen);
-  seen.set(session.id, Math.max(Date.now(), session.updatedAt));
+  seen.set(sessionId, SEEN_NEXT);
   commit(machineId, { ...marks, seen });
 }
 
 /**
- * A fresh list from the computer: a session the phone has not seen before
- * starts as seen at its current state (only work after this counts as new),
- * and marks of sessions gone from the computer are dropped.
+ * A fresh list from the computer: a session the phone has not seen before,
+ * or one just looked at (`SEEN_NEXT`), is seen at its current state (only
+ * work after this counts as new), and marks of sessions gone from the
+ * computer are dropped.
  */
 export async function noteSessions(machineId: string, sessions: readonly SessionSummary[]): Promise<void> {
   const marks = await load(machineId);
@@ -107,7 +116,7 @@ export async function noteSessions(machineId: string, sessions: readonly Session
     else changed = true;
   }
   for (const session of sessions) {
-    if (!seen.has(session.id)) {
+    if (!seen.has(session.id) || seen.get(session.id) === SEEN_NEXT) {
       seen.set(session.id, session.updatedAt);
       changed = true;
     }

@@ -36,7 +36,7 @@ const TABS: readonly { tab: Tab; label: () => string; icon: (color: string, on: 
 ];
 
 /**
- * The bottom tab bar: a thin liquid glass capsule floating over the current
+ * The bottom tab bar: a thin capsule of refracting glass floating over the current
  * tab's page, icons only (each tab's name is its accessibility label), with a
  * drop of glass, the lens, on the chosen tab. A tap sends
  * the lens there, stretching on its way; a drag carries it under the finger

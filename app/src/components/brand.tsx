@@ -40,7 +40,6 @@ export function stops(c: Palette) {
 /** OMP's π, as omp.sh draws it in a 64-unit box. */
 export const PI_PATH = "M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z";
 
-/** A looping 0 → 1 → 0 value for a breathing opacity; still when `active` is false. */
 /**
  * Whether the looping marks below (pulse, ping, spinner, orb, shimmer) run.
  * Off for a page that is not on screen: a tab beside the current one, the
@@ -54,6 +53,7 @@ export function MotionScope({ on, children }: { on: boolean; children: ReactNode
   return <MotionOn.Provider value={on}>{children}</MotionOn.Provider>;
 }
 
+/** A looping 0 → 1 → 0 value for a breathing opacity; still when `active` is false or motion is off here. */
 export function usePulse(active = true, period = 1400): Animated.Value {
   const value = useRef(new Animated.Value(0)).current;
   const on = useContext(MotionOn);
@@ -372,7 +372,9 @@ export function ShimmerText({
   maxFontSizeMultiplier?: number;
 }): ReactNode {
   const c = useColors();
-  const reduced = useReducedMotion() || !useContext(MotionOn);
+  const reducedMotion = useReducedMotion();
+  const on = useContext(MotionOn);
+  const reduced = reducedMotion || !on;
   // One UI-thread clock for every glyph: the sweep runs every frame while a turn streams, so it must not touch JS.
   const value = useSharedValue(0);
   useEffect(() => {

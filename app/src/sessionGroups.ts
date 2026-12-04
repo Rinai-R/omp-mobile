@@ -31,10 +31,13 @@ export interface Marks {
   seen: ReadonlyMap<string, number>;
 }
 
-/** Done: it stopped after working since it was last seen, and nothing waits on the user. */
+/**
+ * Done: it stopped after working since it was last seen, and nothing waits on the user. `seen` holds the
+ * computer's own `updatedAt` as it was then (a negative one: being looked at now), so no two clocks meet.
+ */
 export function isDone(session: SessionSummary, seen: ReadonlyMap<string, number>): boolean {
   const at = seen.get(session.id);
-  return at !== undefined && session.status !== "streaming" && (session.waiting ?? 0) === 0 && session.updatedAt > at + 1_000;
+  return at !== undefined && at >= 0 && session.status !== "streaming" && (session.waiting ?? 0) === 0 && session.updatedAt > at;
 }
 
 function startOfDay(now: number): number {

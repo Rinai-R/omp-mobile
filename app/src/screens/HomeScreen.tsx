@@ -108,7 +108,7 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
   }
 
   const [query, setQuery] = useState("");
-  // Pinned, and when each was last looked at: what makes a session "done" (herdr's states).
+  // Pinned, and when each was last looked at: what makes a session "done".
   const marks = useSessionMarks(machine.id);
   useEffect(() => {
     if (sessions !== undefined) void noteSessions(machine.id, sessions);
@@ -170,10 +170,7 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
     }
   }, [cwd, machine, onOpen, setSessions]);
 
-  const confirmDelete = useCallback((session: SessionSummary) => {
-    if (session.origin === "daemon") setClosing(session);
-  }, []);
-  /** A long press: the session's actions where the daemon can fork, else Close as before. */
+  /** A long press: the session's actions (pin, fork, close). */
   const longPress = useCallback(
     (session: SessionSummary) => {
       setActions(session);

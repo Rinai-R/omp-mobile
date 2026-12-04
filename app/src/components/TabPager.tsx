@@ -40,18 +40,21 @@ export function TabPager({
   const placedAt = useRef(width);
   // The gesture is built once per size: a new one on every render (a new `onIndex`) would lose the drag after a switch.
   const latest = useRef(onIndex);
-  // The page the strip is headed for: the effect below does not slide it again once React catches up.
-  const heading = useRef(index);
+  // Where a tap or drag already sent the strip: `index` catching up with it, or with an earlier quick choice, does not move it.
+  const pending = useRef<number | null>(null);
   latest.current = onIndex;
+  const shown = useRef(index);
+  shown.current = index;
   const report = useCallback((to: number) => {
-    heading.current = to;
+    // Back onto the page already shown: nothing for `index` to catch up with.
+    if (to !== shown.current) pending.current = to;
     latest.current(to);
   }, []);
   useImperativeHandle(
     ref,
     () => ({
       slideTo: (to: number) => {
-        heading.current = to;
+        pending.current = to === shown.current ? null : to;
         if (width > 0) x.set(withSpring(-to * width, SPRING_TAB));
       },
     }),
@@ -64,12 +67,14 @@ export function TabPager({
     // A new size puts the strip in place at once; only a change of tab slides it.
     if (placedAt.current !== width) {
       placedAt.current = width;
-      heading.current = index;
-      x.set(to);
+      x.set(-(pending.current ?? index) * width);
       return;
     }
-    if (heading.current === index) return;
-    heading.current = index;
+    const headed = pending.current;
+    if (headed !== null) {
+      if (headed === index) pending.current = null;
+      return;
+    }
     x.set(withSpring(to, SPRING_TAB));
   }, [index, width, x]);
 

@@ -14,7 +14,7 @@ import { useLanguage } from "../i18n/native.ts";
 import { t, type LanguagePreference } from "../i18n/index.ts";
 import { RELEASES_PAGE } from "../releases";
 import type { AppearancePreference } from "../storage";
-import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
+import { MONO, useColors, useStyles, type Palette } from "../theme";
 
 /**
  * Background notifications as the phone allows them: on, off, refused by the

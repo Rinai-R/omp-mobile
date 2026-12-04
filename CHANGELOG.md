@@ -4,7 +4,7 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
-- A new look. Floating chrome is liquid glass on Android 12 and later (blur, saturation, and on Android 13+ a refracting rim): the tab bar, the chat's header and composer, the page bars and the New session button. Lists, cards and settings stay solid. The tab bar has icons only; its lens follows the finger and the tab it is let go over is chosen.
+- A new look. Floating chrome is blurred, refracting glass on Android 12 and later (blur and saturation, and on Android 13+ a rim that bends what is under it): the tab bar, the chat's header and composer, the page bars and the New session button. Lists, cards and settings stay solid. The tab bar has icons only; its lens follows the finger and the tab it is let go over is chosen.
 - The three tabs are one strip: a tab slides there, and a sideways drag moves between them. Each tab keeps its scroll.
 - Sessions are grouped by state: waiting for you, pinned, running, done (stopped since you last looked), today, earlier. Long-press a session to pin it. Each row's second line leads with its state; every title starts at the same line.
 - Computers is a list: tapping one makes it the computer the Sessions tab shows, without leaving the page.
@@ -15,7 +15,7 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ### 中文
 
-- 全新外观。Android 12 及以上，浮在内容上的部分是液态玻璃（模糊、饱和，Android 13+ 边缘折射）：底栏、对话页顶部和输入框、页面顶栏、新建会话按钮。列表、卡片和设置保持实色。底栏只有图标，选中块可以按住拖动，松手停在哪个 tab 就切到哪个。
+- 全新外观。Android 12 及以上，浮在内容上的部分是带折射的磨砂玻璃（模糊、饱和，Android 13+ 边缘折射）：底栏、对话页顶部和输入框、页面顶栏、新建会话按钮。列表、卡片和设置保持实色。底栏只有图标，选中块可以按住拖动，松手停在哪个 tab 就切到哪个。
 - 三个 tab 连成一条：点 tab 滑过去，左右拖也能切换，每个 tab 保留自己的滚动位置。
 - 会话按状态分组：等你处理、置顶、运行中、已完成（上次看过之后停下的）、今天、更早。长按会话可置顶。每行第二行开头显示状态，所有标题左对齐。
 - 电脑页改成列表：点一台设为当前，会话页就显示它的会话，页面不跳走。
