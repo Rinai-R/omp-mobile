@@ -1500,6 +1500,7 @@ class Daemon {
         const owners = await this.owners();
         return owners === undefined ? undefined : owners.get(id) === pid;
       },
+      log: (error) => this.log(error),
     });
     try {
       await rpc.start();

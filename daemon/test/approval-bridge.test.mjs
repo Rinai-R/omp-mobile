@@ -54,8 +54,13 @@ test("a prompt's choices are OMP's own labels, and each maps back to the answer 
 test("the list counts only for the omp process and session it names; an approval id names no other file", () => {
   const sessionFile = join(dir, "listed.jsonl");
   const approval = { approvalId: "a-1", toolName: "bash", toolCallId: "c1", prompt: { full: "Allow tool: bash" }, answerable: true };
-  writeJson(approvalsPath(sessionFile), { pid: 41, sessionId: "s1", at: 0, approvals: [approval, { approvalId: "a-2" }] });
-  assert.deepEqual(readApprovals(sessionFile, 41, "s1"), [approval], "an entry without a prompt is dropped");
+  writeJson(approvalsPath(sessionFile), {
+    pid: 41,
+    sessionId: "s1",
+    at: 0,
+    approvals: [approval, { approvalId: "a-2" }, { ...approval, approvalId: "bad id!" }, { ...approval, approvalId: "../escape" }, { ...approval, approvalId: 7 }],
+  });
+  assert.deepEqual(readApprovals(sessionFile, 41, "s1"), [approval], "an entry without a prompt, or whose id names no answer file, is dropped");
   assert.deepEqual(readApprovals(sessionFile, 42, "s1"), [], "another process");
   assert.deepEqual(readApprovals(sessionFile, 41, "s2"), [], "another session");
   writeFileSync(approvalsPath(sessionFile), "{half");
@@ -185,4 +190,46 @@ test("a new session drops the list of the last one", async () => {
   await plugin.emit("session_start", { type: "session_start" }, ctx);
   assert.equal(existsSync(approvalsPath(first)), false);
   assert.equal(existsSync(approvalsPath(second)), false);
+});
+
+test("an approval whose id names no answer file is not listed", async () => {
+  const sessionFile = join(dir, "bad-id.jsonl");
+  const plugin = loadPlugin();
+  const ctx = plugin.ctx(sessionFile);
+  await plugin.emit("session_start", { type: "session_start" }, ctx);
+  await plugin.emit("tool_approval_requested", requested("bad id!"), ctx);
+  assert.equal(existsSync(approvalsPath(sessionFile)), false);
+  await plugin.tick();
+  assert.deepEqual(plugin.answers, []);
+});
+
+test("an answer for another approval, or with a label OMP does not offer, never reaches OMP", async () => {
+  const sessionFile = join(dir, "foreign-answer.jsonl");
+  const plugin = loadPlugin();
+  const ctx = plugin.ctx(sessionFile);
+  await plugin.emit("session_start", { type: "session_start" }, ctx);
+  await plugin.emit("tool_approval_requested", requested("a-5"), ctx);
+  // The file of a-5 holding an answer written for a-6.
+  writeJson(answerPath(sessionFile, "a-5"), { pid: process.pid, sessionId: "s1", approvalId: "a-6", choice: "Approve Once" });
+  await plugin.tick();
+  assert.deepEqual(plugin.answers, [], "an answer is for the approval it names");
+
+  writeJson(answerPath(sessionFile, "a-5"), { pid: process.pid, sessionId: "s1", approvalId: "a-5", choice: "Approve everything" });
+  await plugin.tick();
+  assert.deepEqual(plugin.answers, [], "a label OMP does not offer is no answer");
+  assert.equal(existsSync(answerPath(sessionFile, "a-5")), false, "and it is not read again");
+});
+
+test("an approval answered in the terminal takes the phone's unread answer with it", async () => {
+  const sessionFile = join(dir, "resolved.jsonl");
+  const plugin = loadPlugin();
+  const ctx = plugin.ctx(sessionFile);
+  await plugin.emit("session_start", { type: "session_start" }, ctx);
+  await plugin.emit("tool_approval_requested", requested("a-7"), ctx);
+  // Written by the phone, not yet taken: the owner answered in the terminal first.
+  writeJson(answerPath(sessionFile, "a-7"), { pid: process.pid, sessionId: "s1", approvalId: "a-7", choice: "Approve Once" });
+  await plugin.emit("tool_approval_resolved", { type: "tool_approval_resolved", approvalId: "a-7", approved: false, by: "user" }, ctx);
+  assert.equal(existsSync(answerPath(sessionFile, "a-7")), false);
+  await plugin.tick();
+  assert.deepEqual(plugin.answers, []);
 });

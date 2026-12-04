@@ -533,3 +533,138 @@ test("an approval only the terminal may answer, or a list another omp left, keep
     await daemon.close();
   }
 });
+
+/** Opens `s1` with t1 blocked on a dialog and the plugin listing `a-1` for it: the phone holds OMP's own approval. */
+async function listedSession(fake) {
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  await daemon.herdr.start();
+  const entry = await daemon.ensureLive("s1");
+  listApprovals(sessionFile, [{ approvalId: "a-1", toolName: "bash", toolCallId: "c1", prompt: bashPrompt, answerable: true }]);
+  fake.set((world) => {
+    world.terminals[0].status = { app: "omp", state: "blocked", kind: "permission" };
+    world.terminals[0].status_ms = 200;
+  });
+  await until(
+    () => entry.openRequests().length === 1 && entry.openRequests()[0].method === "select",
+    "the listed approval to be the only open request",
+  );
+  return { daemon, entry, sessionFile };
+}
+
+test("once the listed approval closes and the terminal still asks with the same status, its keys are offered", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, entry, sessionFile } = await listedSession(fake);
+  try {
+    // Another question in the same blocked status (herdr reports no change): only the list tells the daemon.
+    fake.set((world) => {
+      world.screens.t1 = dialogScreen(9, "> Option A");
+    });
+    listApprovals(sessionFile, []);
+    await until(() => entry.openRequests().length === 1 && entry.openRequests()[0].method === "keys", "the terminal's keys to be offered again");
+    assert.equal(entry.rpc.terminal.status_ms, 200, "herdr reported nothing new");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("Cancel on a listed approval is a Deny", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, entry, sessionFile } = await listedSession(fake);
+  try {
+    await entry.rpc.respondExtension("a-1", { cancelled: true });
+    assert.equal(JSON.parse(readFileSync(answerPath(sessionFile, "a-1"), "utf8")).choice, "Deny");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a listed approval is not answered once the terminal no longer runs this omp", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, entry, sessionFile } = await listedSession(fake);
+  try {
+    // herdr already knows; the session has not caught up yet.
+    entry.rpc.follow = () => undefined;
+    fake.set((world) => {
+      world.terminals[0].foreground = { pid: 4300, name: "zsh", argv: ["zsh"], cwd: "/tmp" };
+    });
+    await until(() => daemon.herdr.terminal("t1")?.foreground.pid === 4300, "herdr to see the shell");
+    await assert.rejects(entry.rpc.respondExtension("a-1", { value: "Approve" }), /not running omp/);
+    assert.equal(existsSync(answerPath(sessionFile, "a-1")), false, "no answer written");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("phones are told a listed approval closed when the session ends or is let go", async () => {
+  for (const how of ["omp left", "let go"]) {
+    const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+    const { daemon, entry } = await listedSession(fake);
+    try {
+      const resolved = [];
+      entry.rpc.on("approval-resolved", (event) => resolved.push(event));
+      if (how === "omp left") {
+        fake.set((world) => {
+          world.terminals[0].foreground = { pid: 4300, name: "zsh", argv: ["zsh"], cwd: "/tmp" };
+        });
+        await until(() => entry.closed, "the session to close");
+      } else {
+        await entry.rpc.close();
+      }
+      assert.deepEqual(resolved, [{ id: "a-1", reason: "closed" }], how);
+      assert.equal(entry.openRequests().length, 0, how);
+    } finally {
+      await daemon.close();
+    }
+  }
+});
+
+test("a listed approval whose id names no answer file never reaches the phone, and its going does not stop the daemon", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const seen = [];
+    entry.rpc.on("approval", (request) => seen.push(request.id));
+    const listed = (approvalId) => listApprovals(sessionFile, [{ approvalId, toolName: "bash", toolCallId: "c", prompt: bashPrompt, answerable: true }]);
+    const ticks = () => new Promise((resolveWait) => setTimeout(resolveWait, 700));
+    // Each change is followed by the session's own timer, as in the daemon; each is left long enough to be seen.
+    listed("bad id!");
+    await ticks();
+    listed("a-8");
+    await until(() => seen.includes("a-8"), "a good approval to reach the phone");
+    listed("bad id!");
+    await ticks();
+    await until(() => !entry.rpc.bridged.has("a-8"), "the good one to close");
+    listApprovals(sessionFile, []);
+    listed("a-9");
+    await until(() => seen.includes("a-9"), "the session to go on following the list");
+    assert.deepEqual(seen, ["a-8", "a-9"], "the bad id never reached the phone");
+    assert.equal(entry.closed, false);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a failure while following the files is logged and the session goes on, not thrown out of its timer", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const logged = [];
+    entry.rpc.log = (error) => logged.push(error);
+    const readBridge = entry.rpc.readBridge;
+    entry.rpc.readBridge = () => {
+      throw new Error("disk went away");
+    };
+    await until(() => logged.length > 0, "the failure to be logged");
+    assert.equal(logged[0].message, "disk went away");
+    entry.rpc.readBridge = readBridge;
+    const asked = new Promise((resolveAsk) => entry.rpc.once("approval", resolveAsk));
+    listApprovals(sessionFile, [{ approvalId: "a-10", toolName: "bash", toolCallId: "c10", prompt: bashPrompt, answerable: true }]);
+    assert.equal((await asked).id, "a-10");
+  } finally {
+    await daemon.close();
+  }
+});

@@ -128,6 +128,7 @@ export class HerdrSession extends EventEmitter {
    * @param {string} options.sessionId
    * @param {string} options.sessionFile
    * @param {() => Promise<boolean | undefined>} [options.owns] whether that omp still has this session (undefined: cannot tell)
+   * @param {(error: unknown) => void} [options.log] where a failed look at the files is reported
    */
   constructor(options) {
     super();
@@ -139,6 +140,7 @@ export class HerdrSession extends EventEmitter {
     this.sessionId = options.sessionId;
     this.sessionFile = options.sessionFile;
     this.owns = options.owns;
+    this.log = options.log ?? ((error) => console.error(error));
     /** Open terminal dialogs and listed approvals, as the phone sees them (`extensionRequests`, as an RpcSession has). */
     this.extensionRequests = new Map();
     /** Per terminal dialog: what must still hold for its keys to go in. */
@@ -170,10 +172,7 @@ export class HerdrSession extends EventEmitter {
     this.herdr.on("gone", this.onGone);
     this.herdr.on("offline", this.onOffline);
     this.readBridge();
-    this.tail = setInterval(() => {
-      this.readAppended();
-      this.readBridge();
-    }, TAIL_MS);
+    this.tail = setInterval(() => this.look(), TAIL_MS);
     this.tail.unref?.();
     if (this.owns !== undefined) {
       this.ownerCheck = setInterval(() => void this.checkOwner(), OWNER_CHECK_MS);
@@ -186,6 +185,16 @@ export class HerdrSession extends EventEmitter {
 
   isOurs(terminal) {
     return runsOmp(terminal) && terminal.foreground.pid === this.pid;
+  }
+
+  /** One look at the files omp writes. Runs on a timer: a failure is logged, never thrown, or it ends the daemon. */
+  look() {
+    try {
+      this.readAppended();
+      this.readBridge();
+    } catch (error) {
+      this.log(error);
+    }
   }
 
   /** The terminal changed: omp left it, it started or finished a run, or a dialog came or went. */

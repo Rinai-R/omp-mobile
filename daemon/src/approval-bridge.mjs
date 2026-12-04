@@ -21,9 +21,14 @@ export function approvalsPath(sessionFile) {
   return join(dirname(sessionFile), `.${basename(sessionFile)}.omp-mobile-approvals`);
 }
 
-/** The phone's choice for one approval. OMP's approval ids are UUIDs; anything else names no file. */
+/** OMP's approval ids are UUIDs; only such an id names an answer file, so only such an approval is offered. */
+export function isApprovalId(approvalId) {
+  return typeof approvalId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(approvalId);
+}
+
+/** The phone's choice for one approval; anything but an approval id names no file. */
 export function answerPath(sessionFile, approvalId) {
-  if (!/^[A-Za-z0-9-]{1,64}$/.test(approvalId)) throw new Error("not an approval id");
+  if (!isApprovalId(approvalId)) throw new Error("not an approval id");
   return join(dirname(sessionFile), `.${basename(sessionFile)}.omp-mobile-answer-${approvalId}`);
 }
 
@@ -44,15 +49,13 @@ function readJson(path) {
 
 /**
  * The approvals omp process `pid` lists for session `sessionId`, oldest first; `[]` when there is no list, or
- * it is another process's or session's.
+ * it is another process's or session's. An entry whose id names no answer file is dropped.
  * @returns {{approvalId: string, toolName: string, toolCallId: string, prompt: {full: string, compact?: string, session?: string, grants?: {scope: string, label: string, alwaysLabel: string}[]}, answerable: boolean, safetyChecks?: boolean, reason?: string}[]}
  */
 export function readApprovals(sessionFile, pid, sessionId) {
   const list = readJson(approvalsPath(sessionFile));
   if (list?.pid !== pid || list.sessionId !== sessionId || !Array.isArray(list.approvals)) return [];
-  return list.approvals.filter(
-    (approval) => typeof approval?.approvalId === "string" && typeof approval.prompt?.full === "string",
-  );
+  return list.approvals.filter((approval) => isApprovalId(approval?.approvalId) && typeof approval.prompt?.full === "string");
 }
 
 /** The choice the phone made for `approvalId`, if one waits for omp process `pid` and session `sessionId`. */

@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { renderQr } from "./qr.mjs";
 import { Tailscale } from "./admission.mjs";
 import { requestPath, shellWord } from "./takeover.mjs";
-import { answerForChoice, approvalsPath, readAnswer, removeAnswer, writeJson } from "./approval-bridge.mjs";
+import { answerForChoice, approvalsPath, isApprovalId, readAnswer, removeAnswer, writeJson } from "./approval-bridge.mjs";
 import { alive, readState, tokenOf } from "./state.mjs";
 import { DEFAULT_RELAY, grouped, hostCode, loginFailure, pairingOutcome, relayCall, waitForPhone } from "./relay-control.mjs";
 
@@ -266,8 +266,9 @@ export default function ompMobile(pi) {
   };
 
   // Only an interactive omp is a terminal the phone joins through herdr; a session the daemon runs asks the phone itself.
+  // An id that names no answer file (OMP's are UUIDs) cannot be answered from the phone, so it is not listed.
   pi.on("tool_approval_requested", (event, ctx) => {
-    if (ctx.mode !== "tui" || typeof ctx.resolveToolApproval !== "function") return;
+    if (ctx.mode !== "tui" || typeof ctx.resolveToolApproval !== "function" || !isApprovalId(event.approvalId)) return;
     approvals.set(event.approvalId, {
       approvalId: event.approvalId,
       toolCallId: event.toolCallId,
