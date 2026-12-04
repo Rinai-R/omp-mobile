@@ -1350,7 +1350,8 @@ class Daemon {
     const known = this.known(id);
     const file = known?.sessionFile;
     const saved = this.transcripts.read(id, typeof file === "string" ? file : undefined);
-    if (saved !== undefined) return deltaBody(saved, held);
+    // Slimmed here too: a copy saved by an older daemon still carries what only OMP reads.
+    if (saved !== undefined) return deltaBody({ ...saved, messages: saved.messages.map((message) => phoneMessage(message, this.blobDir)) }, held);
     if (typeof file !== "string") throw httpError(404, "not cached");
     const read = await this.fileTranscript(file);
     if (read === undefined) throw httpError(404, "not cached");

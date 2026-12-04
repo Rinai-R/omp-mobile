@@ -56,9 +56,11 @@ export function deltaFrom(messages, since, last, base = 0) {
  * @param {URLSearchParams} searchParams
  */
 export function deltaQuery(searchParams) {
-  const raw = searchParams.get("since") ?? "";
-  const since = /^\d{1,9}$/.test(raw) ? Number(raw) : 0;
-  return { since, last: searchParams.get("last") ?? "" };
+  const count = (name) => {
+    const raw = searchParams.get(name) ?? "";
+    return /^\d{1,9}$/.test(raw) ? Number(raw) : 0;
+  };
+  return { since: count("since"), last: searchParams.get("last") ?? "", start: count("start") };
 }
 
 /**
@@ -70,11 +72,13 @@ export function deltaQuery(searchParams) {
  * and everything is sent as a whole transcript of what is held, with `base`
  * saying where in the session it starts.
  * @param {{session: any, state: any, messages: any[], base?: number}} transcript
- * @param {{since: number, last: string}} [held]
+ * @param {{since: number, last: string, start?: number}} [held] `start`: where the phone's copy begins
  */
 export function deltaBody({ session, state, messages, base = 0 }, held = { since: 0, last: "" }) {
   const start = Number.isSafeInteger(base) && base > 0 ? base : 0;
-  const from = deltaFrom(messages, held.since, held.last, start);
+  // A copy that starts later than what is held here (saved while the session was past the cap) gets
+  // the whole transcript: a delta would only extend it forward, and its front would never come back.
+  const from = (held.start ?? 0) > start ? 0 : deltaFrom(messages, held.since, held.last, start);
   if (from > 0) return { session, state, from, total: start + messages.length, messages: messages.slice(from - start) };
   return { session, state, from: 0, total: messages.length, messages, ...(start > 0 ? { base: start } : {}) };
 }

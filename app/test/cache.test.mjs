@@ -59,6 +59,13 @@ test("what the phone holds, as since/last", () => {
   assert.deepEqual(heldOf(messages), { since: 4, last: "assistant:4:r2" });
   assert.equal(heldQuery(heldOf(messages)), "since=4&last=assistant%3A4%3Ar2");
   assert.equal(heldQuery(undefined), "");
+  // A copy saved from a long session's capped tail says where it starts, so the daemon can send its front.
+  assert.equal(heldQuery({ since: 9, last: "x", start: 5 }), "since=9&last=x&start=5");
+  assert.equal(heldQuery({ since: 9, last: "x", start: 0 }), "since=9&last=x");
+  assert.deepEqual(heldOfEntry({ count: 9, last: "x", start: 5 }), { since: 9, last: "x", start: 5 });
+  assert.deepEqual(heldOfEntry({ count: 9, last: "x", start: 0 }), { since: 9, last: "x" });
+  assert.equal(heldOfWindow({ offset: 5, messages: messages.slice(0, 1) }).start, 5);
+  assert.equal(heldOfWindow({ offset: 0, messages: messages.slice(0, 1) }).start, undefined);
   assert.deepEqual(heldOfEntry({ count: 2, last: "x" }), { since: 2, last: "x" });
   assert.equal(heldOfEntry({ count: 0, last: "" }), undefined);
   assert.equal(heldOfEntry(undefined), undefined);
@@ -236,7 +243,7 @@ test("a tail asks for a delta; the whole copy goes under it; anything that does 
   const from = tailStart(long);
   const tail = { offset: from, messages: long.slice(from) };
   const held = heldOfWindow(tail);
-  assert.deepEqual(held, { since: long.length, last: fingerprint(long.at(-1)) });
+  assert.deepEqual(held, { since: long.length, last: fingerprint(long.at(-1)), start: from });
   assert.equal(heldOfWindow({ offset: 0, messages: [] }), undefined);
 
   const more = [{ role: "user", timestamp: 9_000, content: "next" }, { role: "assistant", timestamp: 9_001, responseId: "rx", content: [] }];
@@ -268,7 +275,7 @@ test("a whole answer from a session past the daemon's cap opens a window where i
   const window = mergeWindow({ offset: 0, messages: [] }, undefined, { from: 0, total: 3, base: 1, messages: held });
   assert.deepEqual(window, { offset: 1, messages: held });
   // Its next ask is in the session's own indices.
-  assert.deepEqual(heldOfWindow(window), { since: 4, last: fingerprint(messages[3]) });
+  assert.deepEqual(heldOfWindow(window), { since: 4, last: fingerprint(messages[3]), start: 1 });
   assert.equal(mergeTranscript([], undefined, { from: 0, total: 3, base: 1, messages: held }), undefined, "not the transcript from its start");
   assert.deepEqual(mergeWindow(window, heldOfWindow(window), { from: 4, total: 5, messages: [{ role: "user", timestamp: 5 }] })?.messages.length, 4);
 
@@ -278,7 +285,7 @@ test("a whole answer from a session past the daemon's cap opens a window where i
   assert.equal(entry.start, 1);
   assert.deepEqual(parseCopyLines(copyLines(held), entry), held);
   assert.equal(parseCopyLines(copyLines(held.slice(1)), entry), undefined, "fewer lines than count - start");
-  assert.deepEqual(heldOfEntry(entry), { since: 4, last: fingerprint(messages[3]) }, "a delta is asked in the session's indices");
+  assert.deepEqual(heldOfEntry(entry), { since: 4, last: fingerprint(messages[3]), start: 1 }, "a delta is asked in the session's indices, saying where the copy starts");
   for (const start of [-1, 4, 1.5, "1"]) {
     assert.equal(parseIndex({ v: 2, entries: { a: { ...entry, start } } }).size, 0, `start ${start}`);
   }

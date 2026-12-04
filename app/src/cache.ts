@@ -58,6 +58,8 @@ export interface CacheEntry {
 export interface Held {
   since: number;
   last: string;
+  /** Where the copy begins in the transcript: past 0 when it was saved from a long session's capped tail. */
+  start?: number;
 }
 
 /**
@@ -78,13 +80,16 @@ export function heldOf(messages: readonly AgentMessage[] | undefined): Held | un
 }
 
 /** What the index says the copy holds; undefined for an empty one. */
-export function heldOfEntry(entry: Pick<CacheEntry, "count" | "last"> | undefined): Held | undefined {
-  return entry === undefined || entry.count <= 0 ? undefined : { since: entry.count, last: entry.last };
+export function heldOfEntry(entry: Pick<CacheEntry, "count" | "last" | "start"> | undefined): Held | undefined {
+  if (entry === undefined || entry.count <= 0) return undefined;
+  return (entry.start ?? 0) > 0 ? { since: entry.count, last: entry.last, start: entry.start } : { since: entry.count, last: entry.last };
 }
 
 /** The query string that carries `held` (empty for none). */
 export function heldQuery(held: Held | undefined): string {
-  return held === undefined ? "" : `since=${held.since}&last=${encodeURIComponent(held.last)}`;
+  if (held === undefined) return "";
+  const query = `since=${held.since}&last=${encodeURIComponent(held.last)}`;
+  return held.start !== undefined && held.start > 0 ? `${query}&start=${held.start}` : query;
 }
 
 /**
@@ -179,7 +184,8 @@ export function startOf(answer: Pick<Transcript, "base">): number {
 export function heldOfWindow(window: TranscriptWindow): Held | undefined {
   const count = window.offset + window.messages.length;
   if (count === 0 || window.messages.length === 0) return undefined;
-  return { since: count, last: fingerprint(window.messages[window.messages.length - 1]) };
+  const last = fingerprint(window.messages[window.messages.length - 1]);
+  return window.offset > 0 ? { since: count, last, start: window.offset } : { since: count, last };
 }
 
 /**
