@@ -11,11 +11,16 @@
  *   `terminal.interrupt`.
  * - A dialog (tool approval, a question): its screen text, answered with
  *   keys, and only while that same dialog is still up.
+ * - A tool approval the omp-mobile plugin in that omp lists (OMP 19.4.3 and
+ *   later, see `approval-bridge.mjs`): a native approval, OMP's own choices,
+ *   whose answer the plugin hands to OMP. While one is open the terminal's
+ *   dialog is that approval, so it is not offered as keys as well.
  * Closing it only lets go: the omp keeps running in its terminal.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { answerPath, approvalChoices, readApprovals, removeAnswer, writeJson } from "./approval-bridge.mjs";
 import { runsOmp } from "./herdr.mjs";
 import { readSessionMessages } from "./omp-sessions.mjs";
 
@@ -134,10 +139,12 @@ export class HerdrSession extends EventEmitter {
     this.sessionId = options.sessionId;
     this.sessionFile = options.sessionFile;
     this.owns = options.owns;
-    /** Open terminal dialogs, as the phone sees them (`extensionRequests`, as an RpcSession has). */
+    /** Open terminal dialogs and listed approvals, as the phone sees them (`extensionRequests`, as an RpcSession has). */
     this.extensionRequests = new Map();
-    /** Per dialog: what must still hold for its keys to go in. */
+    /** Per terminal dialog: what must still hold for its keys to go in. */
     this.dialogs = new Map();
+    /** The approvals the plugin lists that an extension may answer, by approval id. */
+    this.bridged = new Map();
     this.closed = false;
     this.running = false;
     this.terminal = undefined;
@@ -162,7 +169,11 @@ export class HerdrSession extends EventEmitter {
     this.herdr.on("terminal", this.onTerminal);
     this.herdr.on("gone", this.onGone);
     this.herdr.on("offline", this.onOffline);
-    this.tail = setInterval(() => this.readAppended(), TAIL_MS);
+    this.readBridge();
+    this.tail = setInterval(() => {
+      this.readAppended();
+      this.readBridge();
+    }, TAIL_MS);
     this.tail.unref?.();
     if (this.owns !== undefined) {
       this.ownerCheck = setInterval(() => void this.checkOwner(), OWNER_CHECK_MS);
@@ -207,7 +218,8 @@ export class HerdrSession extends EventEmitter {
   /** Show the dialog on the screen now as one request; it replaces any earlier one. */
   async openDialog(terminal) {
     const dialog = await this.settledDialog();
-    if (dialog === undefined || this.closed || this.terminal?.status?.state !== "blocked") return;
+    // A listed approval is the dialog the terminal shows: the phone answers it natively, not with keys.
+    if (dialog === undefined || this.closed || this.terminal?.status?.state !== "blocked" || this.bridged.size > 0) return;
     const open = [...this.dialogs.values()].find((item) => item.statusMs === terminal.status_ms && item.hash === hash(dialog));
     if (open !== undefined) return;
     this.settleDialogs("cancelled");
@@ -251,12 +263,50 @@ export class HerdrSession extends EventEmitter {
     return previous;
   }
 
+  /** The terminal dialogs offered as keys are closed (listed approvals follow the plugin's list). */
   settleDialogs(reason) {
-    for (const id of [...this.extensionRequests.keys()]) {
+    for (const id of [...this.dialogs.keys()]) {
       this.extensionRequests.delete(id);
       this.dialogs.delete(id);
       this.emit("approval-resolved", { id, reason });
     }
+  }
+
+  /**
+   * Follow the approvals the plugin lists: a new answerable one reaches the phone as OMP's own choices, one that
+   * left the list was answered (here, in the terminal, or by aborting the call). The plugin's list is what is open.
+   */
+  readBridge() {
+    if (this.closed) return;
+    const listed = readApprovals(this.sessionFile, this.pid, this.sessionId).filter((approval) => approval.answerable === true);
+    const open = new Set(listed.map((approval) => approval.approvalId));
+    let closed = false;
+    for (const id of [...this.bridged.keys()]) {
+      if (open.has(id)) continue;
+      closed = true;
+      this.bridged.delete(id);
+      this.extensionRequests.delete(id);
+      // An answer the plugin never took (omp answered first, or left) has nobody to read it.
+      removeAnswer(this.sessionFile, id);
+      this.emit("approval-resolved", { id, reason: "answered" });
+    }
+    const fresh = listed.filter((approval) => !this.bridged.has(approval.approvalId));
+    if (fresh.length > 0) this.settleDialogs("cancelled");
+    for (const approval of fresh) {
+      // As OMP's own select asks it (`Allow tool: …`), so the phone and its notifications treat it as a tool approval.
+      const request = {
+        type: "extension_ui_request",
+        id: approval.approvalId,
+        method: "select",
+        title: approval.prompt.full,
+        options: approvalChoices(approval.prompt),
+      };
+      this.bridged.set(approval.approvalId, request);
+      this.extensionRequests.set(approval.approvalId, request);
+      this.emit("approval", request);
+    }
+    // The terminal still asks something else (a question, an approval only the terminal may answer): offer its keys.
+    if (closed && this.bridged.size === 0 && this.terminal?.status?.state === "blocked") void this.openDialog(this.terminal);
   }
 
   /** New lines omp wrote to the session file since the last look: its messages, and setting changes. */
@@ -375,6 +425,18 @@ export class HerdrSession extends EventEmitter {
    * @param {{keys?: string[], cancelled?: boolean}} answer
    */
   async respondExtension(id, answer) {
+    const listed = this.bridged.get(id);
+    if (listed !== undefined) {
+      // OMP denies an approval its dialog closes without an answer: a cancel is a deny.
+      const choice = answer?.cancelled === true ? "Deny" : answer?.value;
+      if (typeof choice !== "string" || !listed.options.includes(choice)) {
+        throw Object.assign(new Error("Select one of the offered options"), { status: 400 });
+      }
+      this.ensureOmp();
+      // The plugin hands it to OMP, which takes it only while nothing answered first; its list then drops the approval.
+      writeJson(answerPath(this.sessionFile, id), { pid: this.pid, sessionId: this.sessionId, approvalId: id, choice, at: Date.now() });
+      return;
+    }
     const dialog = this.dialogs.get(id);
     if (dialog === undefined) throw new Error("unknown or already answered dialog");
     const keys = answer?.cancelled === true ? ["esc"] : Array.isArray(answer?.keys) ? answer.keys : [];
@@ -439,8 +501,18 @@ export class HerdrSession extends EventEmitter {
     if (this.closed) return;
     this.closed = true;
     this.detach();
-    this.settleDialogs("closed");
+    this.settleAll("closed");
     this.emit("closed", { reason, stderr: "" });
+  }
+
+  /** Every open request closes with the session: terminal dialogs and listed approvals. */
+  settleAll(reason) {
+    this.settleDialogs(reason);
+    for (const id of [...this.bridged.keys()]) {
+      this.bridged.delete(id);
+      this.extensionRequests.delete(id);
+      this.emit("approval-resolved", { id, reason });
+    }
   }
 
   /** Let go of the terminal; its omp keeps running. */
@@ -448,7 +520,7 @@ export class HerdrSession extends EventEmitter {
     if (!this.closed) {
       this.closed = true;
       this.detach();
-      this.settleDialogs("closed");
+      this.settleAll("closed");
     }
     return "detached";
   }

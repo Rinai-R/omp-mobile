@@ -6,11 +6,12 @@
  * No real herdr-core is involved: the fake reads its world from a JSON file.
  */
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { answerPath, approvalsPath, writeJson } from "../src/approval-bridge.mjs";
 import { Herdr } from "../src/herdr.mjs";
 import { Daemon } from "../src/server.mjs";
 
@@ -451,6 +452,83 @@ test("only dialog keys are pressed: ctrl+c, letters or text are refused", async 
     assert.equal(fake.calls("terminal.keys").length, 0);
     await entry.rpc.respondExtension(request.id, { keys: ["down", "enter"] });
     assert.deepEqual(fake.calls("terminal.keys").map((call) => call.params.keys), [["down", "enter"]]);
+  } finally {
+    await daemon.close();
+  }
+});
+
+/** The omp-mobile plugin's list of approvals in that omp, as it writes it beside the session file. */
+const listApprovals = (sessionFile, approvals, pid = 4242) =>
+  writeJson(approvalsPath(sessionFile), { pid, sessionId: "s1", at: Date.now(), approvals });
+const bashPrompt = { full: "Allow tool: bash\nCommand: date", compact: "Allow tool: bash", session: "Approve bash for this session" };
+
+test("an approval the plugin lists is answered natively, not with keys, until the list says it closed", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    listApprovals(sessionFile, [{ approvalId: "a-1", toolName: "bash", toolCallId: "c1", prompt: bashPrompt, answerable: true }]);
+    fake.set((world) => {
+      world.terminals[0].status = { app: "omp", state: "blocked", kind: "permission" };
+      world.terminals[0].status_ms = 200;
+    });
+    // Whatever came first, the phone ends up with OMP's own approval and no terminal keys for that same dialog.
+    await until(
+      () => entry.openRequests().length === 1 && entry.openRequests()[0].method === "select",
+      "the listed approval to be the only open request",
+    );
+    const [request] = entry.openRequests();
+    assert.equal(request.id, "a-1");
+    assert.equal(request.title, bashPrompt.full);
+    assert.deepEqual(request.options, ["Approve", "Approve bash for this session", "Deny"]);
+    // The terminal draws a new frame of that same dialog: it is still the listed approval, not a keys dialog.
+    fake.set((world) => {
+      world.terminals[0].status_ms = 250;
+    });
+    await entry.rpc.openDialog(entry.rpc.terminal);
+    assert.deepEqual(entry.openRequests().map((open) => open.method), ["select"]);
+
+    await assert.rejects(entry.rpc.respondExtension("a-1", { value: "Approve everything" }), (error) => error.status === 400);
+    await entry.rpc.respondExtension("a-1", { value: "Approve bash for this session" });
+    const answer = JSON.parse(readFileSync(answerPath(sessionFile, "a-1"), "utf8"));
+    assert.deepEqual([answer.pid, answer.sessionId, answer.approvalId, answer.choice], [4242, "s1", "a-1", "Approve bash for this session"]);
+    assert.equal(fake.calls("terminal.keys").length, 0, "nothing is typed into the terminal");
+
+    // The plugin handed it over and dropped it from its list; the terminal now asks something else.
+    const resolved = new Promise((resolveDone) => entry.rpc.once("approval-resolved", resolveDone));
+    fake.set((world) => {
+      world.screens.t1 = dialogScreen(9, "> Option A");
+      world.terminals[0].status_ms = 300;
+    });
+    listApprovals(sessionFile, []);
+    assert.deepEqual(await resolved, { id: "a-1", reason: "answered" });
+    assert.equal(existsSync(answerPath(sessionFile, "a-1")), false, "an answer nobody took is not left behind");
+    await until(() => entry.openRequests()[0]?.method === "keys", "the terminal's next dialog to be offered as keys");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("an approval only the terminal may answer, or a list another omp left, keeps the terminal's keys", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    listApprovals(sessionFile, [{ approvalId: "a-2", toolName: "computer", toolCallId: "c2", prompt: bashPrompt, answerable: false, safetyChecks: true }]);
+    const asked = new Promise((resolveAsk) => entry.rpc.once("approval", resolveAsk));
+    fake.set((world) => {
+      world.terminals[0].status = { app: "omp", state: "blocked", kind: "permission" };
+      world.terminals[0].status_ms = 200;
+    });
+    await until(() => entry.openRequests().length > 0, "the terminal's dialog to be offered");
+    entry.rpc.readBridge();
+    assert.deepEqual(entry.openRequests().map((open) => open.method), ["keys"], "the host-only approval is not offered natively");
+
+    listApprovals(sessionFile, [{ approvalId: "a-3", toolName: "bash", toolCallId: "c3", prompt: bashPrompt, answerable: true }], 9999);
+    entry.rpc.readBridge();
+    assert.deepEqual(entry.openRequests().map((open) => open.method), ["keys"], "another process's list is not this omp's");
   } finally {
     await daemon.close();
   }

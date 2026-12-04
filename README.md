@@ -57,6 +57,8 @@ Install the APK from the [releases page](https://github.com/Rinai-R/omp-mobile/r
 
 When the computer runs herdr-core terminals (`hc`), a session whose omp runs in one opens on the phone through herdr instead of being taken over: the omp stays in its terminal, the phone types into it once your own draft there is sent or cleared, Stop interrupts it, and its tool approvals and questions show their dialog box with keys that go in only while that dialog is still up. Messages arrive whole as omp writes them. `omp-mobile --herdr off` turns it off; `--herdr on` refuses to fall back to a takeover while herdr is down.
 
+With OMP 19.4.3 or later and omp-mobile installed in that omp (the plugin that provides `/mobile`), its tool approvals reach the phone as native approvals instead, with OMP's own choices (approve once, for this session, the `always-ask-cached` folder and file grants, deny). The terminal's dialog stays up: whichever answers first wins and the other closes. An approval only the terminal may answer, one with provider safety checks or raised by `tools.restrictedFolders`, still shows the terminal's dialog with keys.
+
 Two limits: herdr has no compare-and-set for keys, so if you answer the same dialog in the terminal in the instant between the phone's check and its keys, those keys land on whatever omp shows next. And a phone message waits for a draft you are typing in an attached terminal (it goes in on its own once you send or clear yours); text put in with `hc keys` does not count as typing and can be joined to it.
 
 #### Through the relay (no Tailscale)

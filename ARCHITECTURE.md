@@ -141,6 +141,15 @@ With a daemon that lists `files`, the app (`app/src/files.ts`, `app/src/fileDown
 
 Sessions run in `--mode rpc-ui`, so OMP's own tool approval (a `select` titled `Allow tool: ...`, as your OMP approval policy asks it) and any other OMP question reach the phone as a native sheet, and the turn waits for the answer. `--auto-approve` hands OMP's auto-approve through instead, and nothing is asked.
 
+A session in a herdr terminal is not run by the daemon, so its omp has no RPC channel to the phone. Its tool approvals come through the omp-mobile plugin there (`daemon/src/approval-bridge.mjs`), with OMP 19.4.3 or later, which reports them to extensions (`tool_approval_requested`) and takes an extension's answer (`ctx.resolveToolApproval`):
+
+1. The plugin, in an interactive omp only, keeps the approvals waiting there in `.<session file name>.omp-mobile-approvals` beside the session file (`{pid, sessionId, at, approvals}`, written by rename): each with its approval id, tool, OMP's rendered `prompt`, and `answerable`.
+2. The herdr session reads that list every 250 ms. It takes it only when `pid` is the omp in the terminal and `sessionId` this session. Each answerable approval becomes a `select` request titled with the prompt (`Allow tool: …`) whose options are OMP's own labels (OMP's `approvalChoiceLabels`), so the phone and notifications treat it like an RPC session's approval. While one is open, the terminal's dialog is not offered as keys as well.
+3. The phone's answer is written to `.<session file name>.omp-mobile-answer-<approval id>` (`{pid, sessionId, approvalId, choice}`); Cancel request is Deny. The plugin looks every 500 ms, maps the label back to OMP's answer, and passes it to `ctx.resolveToolApproval`. OMP takes the first answer from either side and closes the terminal's dialog when it is the phone's.
+4. Once OMP reports the approval resolved, the plugin drops it from the list and the herdr session closes the request (`approval_resolved`). If the terminal is still asking something, that is offered as keys again.
+
+An approval that is not answerable (provider safety checks, `tools.restrictedFolders`) stays a terminal dialog answered with keys. With an older OMP, or without the plugin in that omp, nothing is listed and every dialog is answered with keys.
+
 ## Notifications
 
 `GET /events` streams attention frames, one per line of `data:`:
@@ -179,7 +188,8 @@ The app's text lives in two catalogs, `app/src/i18n/en.ts` and `app/src/i18n/zh-
 | `daemon/src/takeover.mjs` | Taking a session from the omp that holds it: request file, signals, mid-turn and fork checks |
 | `daemon/src/qr.mjs` | Terminal QR code |
 | `daemon/src/session-files.mjs` | What a session may hand over: written and mentioned paths, the checks, streaming a file |
-| `daemon/src/omp-extension.mjs` | The OMP plugin: `/mobile`, starting and stopping the background daemon, the pairing widget, answering a takeover |
+| `daemon/src/omp-extension.mjs` | The OMP plugin: `/mobile`, starting and stopping the background daemon, the pairing widget, answering a takeover, listing tool approvals for a herdr session |
+| `daemon/src/approval-bridge.mjs` | A terminal omp's tool approvals and the phone's answers, as files beside the session file; OMP's approval labels |
 | `app/App.tsx` | Routes, machines, probing, notification wiring |
 | `app/src/api.ts` | Daemon REST and the session socket |
 | `app/src/messages.ts` | OMP events and stored messages to native transcript items |
