@@ -216,8 +216,17 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
    * (offset > 0), the whole copy once it is read, extended by snapshots. What `since`/`last` describe.
    */
   const windowRef = useRef<TranscriptWindow>({ offset: 0, messages: [] });
-  /** The whole cached copy once read; `null` when it could not be (missing, damaged, not matching the tail). */
-  const headRef = useRef<AgentMessage[] | null | undefined>(undefined);
+  /**
+   * The whole cached copy once read, with the transcript index it starts at (0, or where a
+   * capped window began); `null` when it could not be (missing, damaged, not matching the tail).
+   */
+  const headRef = useRef<{ start: number; messages: AgentMessage[] } | null | undefined>(undefined);
+  /**
+   * Where the window holds everything the phone can have of the transcript: 0, the start of a
+   * capped window or of a copy of one. Undefined while only a tail is on screen. Only such a
+   * window is saved as the copy.
+   */
+  const wholeFromRef = useRef<number | undefined>(undefined);
   /** What the current socket was opened with, and the window that described: a snapshot is merged against exactly these. */
   const sentRef = useRef<{ held: Held | undefined; window: TranscriptWindow }>({ held: undefined, window: { offset: 0, messages: [] } });
   /** What a snapshot brought that is not saved yet: saved once the whole transcript is known. */
@@ -328,9 +337,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
       if (saveRef.current === save) saveRef.current = null;
       const meta = unsavedRef.current;
       const window = windowRef.current;
-      if (meta === null || window.offset !== 0) return;
+      if (meta === null || window.offset !== wholeFromRef.current) return;
       unsavedRef.current = null;
-      void saveCached(machineRef.current.id, initialSession.id, { ...meta, messages: window.messages }, true);
+      void saveCached(machineRef.current.id, initialSession.id, { ...meta, messages: window.messages, start: window.offset }, true);
     };
     saveRef.current = save;
     setTimeout(save, 800);
@@ -364,8 +373,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
             const capped = merged !== undefined && (message.from ?? 0) === 0 && merged.offset > 0;
             cappedRef.current = capped;
             // Asked against the tail: put the whole copy under it, once it is read.
-            if (merged !== undefined && merged.offset > 0 && headRef.current !== undefined) {
-              const attached = headRef.current === null ? undefined : attachHead(merged, headRef.current);
+            const head = headRef.current;
+            let attached: TranscriptWindow | undefined;
+            if (merged !== undefined && head !== undefined && merged.offset > (head?.start ?? 0)) {
+              attached = head === null ? undefined : attachHead(merged, head.messages, head.start);
               merged = attached ?? (capped ? merged : undefined);
             }
             if (merged === undefined) {
@@ -375,6 +386,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               break;
             }
             live.current = true;
+            // A whole answer, or the copy under a delta: the window now holds all there is.
+            if ((message.from ?? 0) === 0 || attached !== undefined) wholeFromRef.current = merged.offset;
             setSession(message.session);
             setState(message.state);
             show(merged, message.state?.isStreaming === true);
@@ -555,8 +568,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         .then((full) => {
           if (disposed) return;
           const window = windowRef.current;
-          if (window.offset === 0) return;
-          const attached = full === undefined ? undefined : attachHead(window, full.messages);
+          if (window.offset === wholeFromRef.current) return;
+          const attached = full === undefined ? undefined : attachHead(window, full.messages, full.start ?? 0);
           if (attached === undefined) {
             headRef.current = null;
             // The daemon holds no more than this window (past its cap): asking again brings the same.
@@ -566,10 +579,12 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
             if (live.current || socket.isOpen) socket.restart();
             return;
           }
-          headRef.current = full?.messages;
+          if (full === undefined) return;
+          headRef.current = { start: full.start ?? 0, messages: full.messages };
+          wholeFromRef.current = attached.offset;
           quietRef.current = true;
           windowRef.current = attached;
-          const older = snapshotItems(attached.messages.slice(0, window.offset), 0);
+          const older = snapshotItems(attached.messages.slice(0, window.offset - attached.offset), attached.offset);
           setItems((current) => prependHistory(current, older));
           if (unsavedRef.current !== null) scheduleSave();
         });
@@ -581,14 +596,19 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         if (tail !== undefined && !live.current) {
           show({ offset: tail.from, messages: tail.messages });
           paint(tail);
-          if (tail.from > 0) setTimeout(readHead, 250);
-          else headRef.current = tail.messages;
+          const start = tail.start ?? 0;
+          if (tail.from > start) setTimeout(readHead, 250);
+          else {
+            headRef.current = { start, messages: tail.messages };
+            wholeFromRef.current = start;
+          }
         } else if (!live.current) {
           // No tail (an older copy): the whole copy, as before.
           const saved = await loadCached(machine.id, initialSession.id).catch(() => undefined);
           if (disposed) return;
           if (saved !== undefined && !live.current) {
-            show({ offset: 0, messages: saved.messages });
+            show({ offset: saved.start ?? 0, messages: saved.messages });
+            wholeFromRef.current = saved.start ?? 0;
             paint(saved);
           }
         }

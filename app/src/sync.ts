@@ -83,16 +83,13 @@ export function refreshTranscript(machine: Machine, sessionId: string, listed?: 
       answer = await fetchTranscript(machine, sessionId, undefined);
       if (answer === null) return "missing";
     }
-    if (startOf(answer) > 0) {
-      // Past the daemon's message cap it holds only the session's end: no copy from its start to keep.
-      // Not asked again for a while, rather than every pass for megabytes it cannot save.
-      missesOf(machine).set(sessionId, Date.now());
-      return "invalid";
-    }
-    const merged = mergeTranscript([], undefined, answer);
+    // Past the daemon's message cap it holds only the session's end: that window is the copy, from where it starts.
+    const start = startOf(answer);
+    const adds = Array.isArray(answer.messages) && (answer.total === undefined || answer.total === answer.messages.length);
+    const merged = start > 0 ? (adds ? answer.messages : undefined) : mergeTranscript([], undefined, answer);
     if (merged === undefined) return "invalid";
     const updatedAt = currentTo(answer.session?.updatedAt, listed);
-    const saved = await saveCached(machine.id, sessionId, { updatedAt, session: answer.session, state: answer.state ?? null, messages: merged });
+    const saved = await saveCached(machine.id, sessionId, { updatedAt, session: answer.session, state: answer.state ?? null, messages: merged, start });
     return saved ? "saved" : "current";
   });
 }

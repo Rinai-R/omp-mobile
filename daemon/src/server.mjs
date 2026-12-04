@@ -77,6 +77,16 @@ const MAX_LIVE_MESSAGES = 5_000;
  * result already says, and was a fifth of a long session's snapshot.
  */
 const PHONE_DETAILS = ["diff", "totalLines", "wallTimeMs", "mediaPath"];
+/** The message roles the app draws; any other (a compaction summary, an extension's custom entry) only holds a place. */
+const PHONE_ROLES = new Set(["user", "assistant", "system", "toolResult", "tool"]);
+/**
+ * What OMP keeps on a message (an assistant reply) for the next request and the app never reads: the
+ * provider's view of the prompt, the context snapshot, token usage. In a long session the
+ * prompt view alone was a third of the snapshot, and a compaction summary's blocks another.
+ */
+const OMP_ONLY_FIELDS = ["inputTransformations", "contextSnapshot", "usage"];
+/** Content-part fields the provider needs to continue a reply and the app never shows. */
+const PART_ONLY_OMP = ["thinkingSignature", "textSignature"];
 /** Inline images shorter than this (base64 characters) stay inline: a reference would save nothing. */
 const STASH_MIN_CHARS = 4_096;
 /** Stashed images untouched this long are dropped at start; the session file still has them. */
@@ -438,23 +448,41 @@ function stashImage(part, blobDir) {
 /**
  * A message as a snapshot carries it to the phone: inline images moved to
  * the blob cache and sent as references (the app loads only the ones it
- * shows), and tool details cut to {@link PHONE_DETAILS}. A long session's
- * snapshot was mostly base64 screenshots and copies of edited text --
- * megabytes the phone downloaded, parsed and cached before it showed anything.
- * Live events still carry messages whole.
+ * shows), tool details cut to {@link PHONE_DETAILS}, assistant fields only
+ * OMP reads ({@link OMP_ONLY_FIELDS}, {@link PART_ONLY_OMP}) dropped, and a
+ * message of a role the app does not draw reduced to its role and time, which
+ * keep its place and its fingerprint. A long session's snapshot was mostly
+ * such copies -- megabytes the phone downloaded, parsed and cached before it
+ * showed anything. Live events still carry messages whole.
  * @param {any} message
  * @param {string | undefined} blobDir no stashing when undefined
  */
 export function phoneMessage(message, blobDir) {
   if (message === null || typeof message !== "object") return message;
+  if (typeof message.role === "string" && !PHONE_ROLES.has(message.role)) {
+    // What `fingerprint()` reads, so a phone's copy still lines up at this message.
+    const place = { role: message.role };
+    for (const key of ["timestamp", "toolCallId", "responseId"]) if (message[key] !== undefined) place[key] = message[key];
+    return place;
+  }
   let next = message;
-  if (blobDir !== undefined && Array.isArray(message.content)) {
+  if (OMP_ONLY_FIELDS.some((key) => key in message)) {
+    next = { ...message };
+    for (const key of OMP_ONLY_FIELDS) delete next[key];
+  }
+  if (Array.isArray(message.content)) {
     let changed = false;
     const content = message.content.map((part) => {
-      const ref = part !== null && typeof part === "object" && part.type === "image" ? stashImage(part, blobDir) : undefined;
-      if (ref === undefined) return part;
-      changed = true;
-      return { ...part, data: ref };
+      if (part === null || typeof part !== "object") return part;
+      let slim = part;
+      if (PART_ONLY_OMP.some((key) => key in part)) {
+        slim = { ...part };
+        for (const key of PART_ONLY_OMP) delete slim[key];
+      }
+      const ref = blobDir !== undefined && part.type === "image" ? stashImage(part, blobDir) : undefined;
+      if (ref !== undefined) slim = { ...slim, data: ref };
+      if (slim !== part) changed = true;
+      return slim;
     });
     if (changed) next = { ...next, content };
   }
@@ -708,7 +736,8 @@ class SessionEntry {
       id: this.id,
       title: this.title,
       cwd: this.cwd,
-      status: this.state?.isStreaming === true ? "streaming" : "idle",
+      // An omp that exited mid-turn is not running, whatever its last state said.
+      status: !this.closed && this.state?.isStreaming === true ? "streaming" : "idle",
       model: modelOf(this.state),
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
@@ -1322,7 +1351,8 @@ class Daemon {
     const known = this.known(id);
     const file = known?.sessionFile;
     const saved = this.transcripts.read(id, typeof file === "string" ? file : undefined);
-    if (saved !== undefined) return deltaBody(saved, held);
+    // Slimmed here too: a copy saved by an older daemon still carries what only OMP reads.
+    if (saved !== undefined) return deltaBody({ ...saved, messages: saved.messages.map((message) => phoneMessage(message, this.blobDir)) }, held);
     if (typeof file !== "string") throw httpError(404, "not cached");
     const read = await this.fileTranscript(file);
     if (read === undefined) throw httpError(404, "not cached");
@@ -1348,15 +1378,17 @@ class Daemon {
   }
 
   /**
-   * The messages of a session file, kept for as long as the file is unchanged:
-   * reading a long session costs a scan, and the phone asks again on every open.
+   * The messages of a session file as a snapshot sends them (`phoneMessage`), kept for as
+   * long as the file is unchanged: reading a long session costs a scan, and the phone asks
+   * again on every open.
    * @param {string} file
    */
   async fileTranscript(file) {
     const info = fileState(file);
     const cached = this.files.get(file);
     if (cached !== undefined && info !== undefined && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.read;
-    const read = await readSessionMessages(file);
+    const raw = await readSessionMessages(file);
+    const read = raw === undefined ? undefined : { ...raw, messages: raw.messages.map((message) => phoneMessage(message, this.blobDir)) };
     if (read !== undefined && info !== undefined) this.files.set(file, { mtimeMs: info.mtimeMs, size: info.size, read });
     return read;
   }
@@ -1511,6 +1543,19 @@ class Daemon {
       if (typeof stored.title === "string" && stored.title !== "") entry.title = stored.title;
       entry.idleSince = Date.now();
       entry.onBroadcast = (source, payload) => this.attention.observe(source, payload);
+      // The link to the terminal ended. Forget this entry either way, so the list says what herdr says again.
+      // - herdr went away (restarting, gone quiet): the omp may well still run there. The phones reconnect
+      //   once herdr is back, so the reopen finds the terminal; reconnecting before would meet the takeover answer.
+      // - omp left the terminal or moved to another session: the session is no longer the terminal's. The
+      //   phones keep their sockets and see "closed", as with any omp that exited: nothing reopens it unasked.
+      entry.onClosed = (closed) => {
+        if (this.sessions.get(id) === closed) this.sessions.delete(id);
+        const herdr = this.herdr;
+        if (herdr === undefined || herdr.online) return;
+        herdr.once("online", () => {
+          for (const client of closed.clients) client.close(1012, "herdr is back; reconnect");
+        });
+      };
       // Not saved as this daemon's: the session stays the terminal's, and listed as such.
       entry.bind();
       this.sessions.set(id, entry);
