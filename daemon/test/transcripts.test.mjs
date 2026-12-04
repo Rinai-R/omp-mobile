@@ -39,9 +39,22 @@ test("a delta starts after the phone's copy only when that copy lines up", () =>
   assert.deepEqual([whole.from, whole.total, whole.messages.length], [0, 4, 4]);
 });
 
+test("a copy that starts later than what the daemon holds gets the whole transcript, not a delta", () => {
+  // The phone saved the capped tail from index 2; the daemon now holds the session from 0.
+  const held = { since: 3, last: "toolResult:3:c1", start: 2 };
+  const whole = deltaBody({ session: { id: "s" }, state: {}, messages }, held);
+  assert.deepEqual([whole.from, whole.total, whole.messages.length], [0, 4, 4], "its front comes back");
+  // The daemon is past the cap at the same place: the copy lines up and a delta is enough.
+  const tail = messages.slice(2);
+  const delta = deltaBody({ session: { id: "s" }, state: {}, messages: tail, base: 2 }, held);
+  assert.deepEqual([delta.from, delta.total, delta.messages.length], [3, 4, 1]);
+});
+
 test("since and last parse leniently: anything malformed asks for everything", () => {
-  assert.deepEqual(deltaQuery(new URLSearchParams("since=12&last=a%3A1%3A")), { since: 12, last: "a:1:" });
-  assert.deepEqual(deltaQuery(new URLSearchParams("")), { since: 0, last: "" });
+  assert.deepEqual(deltaQuery(new URLSearchParams("since=12&last=a%3A1%3A")), { since: 12, last: "a:1:", start: 0 });
+  assert.deepEqual(deltaQuery(new URLSearchParams("since=12&last=x&start=8")), { since: 12, last: "x", start: 8 });
+  assert.deepEqual(deltaQuery(new URLSearchParams("")), { since: 0, last: "", start: 0 });
+  assert.equal(deltaQuery(new URLSearchParams("start=-2")).start, 0);
   assert.equal(deltaQuery(new URLSearchParams("since=-3")).since, 0);
   assert.equal(deltaQuery(new URLSearchParams("since=1.5")).since, 0);
   assert.equal(deltaQuery(new URLSearchParams("since=1e3")).since, 0);
