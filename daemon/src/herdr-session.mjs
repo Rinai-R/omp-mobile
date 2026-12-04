@@ -294,10 +294,10 @@ export class HerdrSession extends EventEmitter {
       if (open.has(id)) continue;
       closed = true;
       this.bridged.delete(id);
-      this.extensionRequests.delete(id);
       // An answer the plugin never took (omp answered first, or left) has nobody to read it.
       removeAnswer(this.sessionFile, id);
-      this.emit("approval-resolved", { id, reason: "answered" });
+      // Phones were told already if it was answered here.
+      if (this.extensionRequests.delete(id)) this.emit("approval-resolved", { id, reason: "answered" });
     }
     const fresh = listed.filter((approval) => !this.bridged.has(approval.approvalId));
     if (fresh.length > 0) this.settleDialogs("cancelled");
@@ -436,6 +436,8 @@ export class HerdrSession extends EventEmitter {
   async respondExtension(id, answer) {
     const listed = this.bridged.get(id);
     if (listed !== undefined) {
+      // The first answer settles it, as in an RpcSession: a second one (another phone, the home widget) is refused.
+      if (!this.extensionRequests.has(id)) throw Object.assign(new Error("that question was already answered"), { status: 409 });
       // OMP denies an approval its dialog closes without an answer: a cancel is a deny.
       const choice = answer?.cancelled === true ? "Deny" : answer?.value;
       if (typeof choice !== "string" || !listed.options.includes(choice)) {
@@ -444,6 +446,9 @@ export class HerdrSession extends EventEmitter {
       this.ensureOmp();
       // The plugin hands it to OMP, which takes it only while nothing answered first; its list then drops the approval.
       writeJson(answerPath(this.sessionFile, id), { pid: this.pid, sessionId: this.sessionId, approvalId: id, choice, at: Date.now() });
+      // Still listed until the plugin took it (it stays in `bridged`, so no keys are offered meanwhile), but no longer open.
+      this.extensionRequests.delete(id);
+      this.emit("approval-resolved", { id, reason: answer?.cancelled === true ? "cancelled" : "answered" });
       return;
     }
     const dialog = this.dialogs.get(id);
@@ -519,8 +524,7 @@ export class HerdrSession extends EventEmitter {
     this.settleDialogs(reason);
     for (const id of [...this.bridged.keys()]) {
       this.bridged.delete(id);
-      this.extensionRequests.delete(id);
-      this.emit("approval-resolved", { id, reason });
+      if (this.extensionRequests.delete(id)) this.emit("approval-resolved", { id, reason });
     }
   }
 

@@ -490,19 +490,23 @@ test("an approval the plugin lists is answered natively, not with keys, until th
     assert.deepEqual(entry.openRequests().map((open) => open.method), ["select"]);
 
     await assert.rejects(entry.rpc.respondExtension("a-1", { value: "Approve everything" }), (error) => error.status === 400);
+    const resolved = [];
+    entry.rpc.on("approval-resolved", (event) => resolved.push(event));
     await entry.rpc.respondExtension("a-1", { value: "Approve bash for this session" });
     const answer = JSON.parse(readFileSync(answerPath(sessionFile, "a-1"), "utf8"));
     assert.deepEqual([answer.pid, answer.sessionId, answer.approvalId, answer.choice], [4242, "s1", "a-1", "Approve bash for this session"]);
     assert.equal(fake.calls("terminal.keys").length, 0, "nothing is typed into the terminal");
+    assert.deepEqual(resolved, [{ id: "a-1", reason: "answered" }], "phones drop it once it is answered");
+    assert.deepEqual(entry.openRequests(), []);
 
     // The plugin handed it over and dropped it from its list; the terminal now asks something else.
-    const resolved = new Promise((resolveDone) => entry.rpc.once("approval-resolved", resolveDone));
     fake.set((world) => {
       world.screens.t1 = dialogScreen(9, "> Option A");
       world.terminals[0].status_ms = 300;
     });
     listApprovals(sessionFile, []);
-    assert.deepEqual(await resolved, { id: "a-1", reason: "answered" });
+    await until(() => !entry.rpc.bridged.has("a-1"), "the session to see the list drop it");
+    assert.deepEqual(resolved, [{ id: "a-1", reason: "answered" }], "phones are not told twice");
     assert.equal(existsSync(answerPath(sessionFile, "a-1")), false, "an answer nobody took is not left behind");
     await until(() => entry.openRequests()[0]?.method === "keys", "the terminal's next dialog to be offered as keys");
   } finally {
@@ -529,6 +533,55 @@ test("an approval only the terminal may answer, or a list another omp left, keep
     listApprovals(sessionFile, [{ approvalId: "a-3", toolName: "bash", toolCallId: "c3", prompt: bashPrompt, answerable: true }], 9999);
     entry.rpc.readBridge();
     assert.deepEqual(entry.openRequests().map((open) => open.method), ["keys"], "another process's list is not this omp's");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a listed approval takes the first answer: a second one, from any phone or path, is refused and the first stays", async () => {
+  for (const [first, second, choice, reason] of [
+    [{ value: "Approve" }, { cancelled: true }, "Approve", "answered"],
+    [{ value: "Deny" }, { value: "Approve" }, "Deny", "answered"],
+    [{ cancelled: true }, { value: "Approve" }, "Deny", "cancelled"],
+  ]) {
+    const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+    const { daemon, entry, sessionFile } = await listedSession(fake);
+    try {
+      const resolved = [];
+      entry.rpc.on("approval-resolved", (event) => resolved.push(event));
+      await entry.rpc.respondExtension("a-1", first);
+      // The plugin has not taken it yet: the approval is still listed.
+      await assert.rejects(entry.rpc.respondExtension("a-1", second), (error) => error.status === 409 && /already answered/.test(error.message));
+      assert.equal(JSON.parse(readFileSync(answerPath(sessionFile, "a-1"), "utf8")).choice, choice);
+      // Until the plugin takes it, the terminal's dialog is not offered as keys either.
+      await entry.rpc.openDialog(entry.rpc.terminal);
+      assert.deepEqual(entry.openRequests(), []);
+      // Letting the session go does not tell the phones about it a second time.
+      await entry.rpc.close();
+      assert.deepEqual(resolved, [{ id: "a-1", reason }], JSON.stringify(first));
+    } finally {
+      await daemon.close();
+    }
+  }
+});
+
+test("over HTTP, the second answer to a listed approval is a 409", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: dialogScreen(8) });
+  const { daemon, sessionFile } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.listen();
+    await until(() => daemon.herdr.online, "herdr to come online");
+    const entry = await daemon.ensureLive("s1");
+    listApprovals(sessionFile, [{ approvalId: "a-1", toolName: "bash", toolCallId: "c1", prompt: bashPrompt, answerable: true }]);
+    await until(() => entry.openRequests()[0]?.method === "select", "the listed approval");
+    const base = `http://127.0.0.1:${daemon.server.address().port}`;
+    const answer = (body) =>
+      fetch(`${base}/sessions/s1/answer`, { method: "POST", headers: { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" }, body: JSON.stringify({ id: "a-1", ...body }) });
+    assert.equal((await answer({ value: "Approve" })).status, 200);
+    const second = await answer({ cancelled: true });
+    assert.equal(second.status, 409);
+    assert.match((await second.json()).error, /already answered/);
+    assert.equal(JSON.parse(readFileSync(answerPath(sessionFile, "a-1"), "utf8")).choice, "Approve");
   } finally {
     await daemon.close();
   }
