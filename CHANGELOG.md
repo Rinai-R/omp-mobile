@@ -4,6 +4,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.0
+
 - Opening a long session is much faster, especially through the relay: a snapshot leaves out what only OMP reads (the provider's copy of the prompt, compaction blocks, signatures, a tool's trace), about a ninth of what it was on long sessions (4.1 MB → 0.5 MB). The phone now also keeps a copy of a session past the daemon's message cap (every long herdr or terminal session), so reopening it paints at once and fetches only what is new.
 - A herdr session whose link to the terminal ended shows running and idle as herdr reports again. If herdr itself went away (restarted, went quiet), an open chat reconnects once herdr is back. If the terminal's omp exited or moved to another session, the chat says it stopped and nothing reopens it on its own. Before, the list kept the state it had when the link ended until the session was reopened. A session whose omp exited mid-turn is no longer listed as running.
 - A new look. Floating chrome is blurred, refracting glass on Android 12 and later (blur and saturation, and on Android 13+ a rim that bends what is under it): the tab bar, the chat's header and composer, the page bars and the New session button. Lists, cards and settings stay solid. The tab bar has icons only; its lens follows the finger and the tab it is let go over is chosen.
