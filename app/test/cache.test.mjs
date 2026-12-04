@@ -217,7 +217,7 @@ test("a tail is used only when it describes the copy the index knows", () => {
   const from = tailStart(long);
   const entry = { sessionId: "s", count: long.length, last: fingerprint(long.at(-1)) };
   const tail = { v: 2, machineId: "m", sessionId: "s", updatedAt: 1, savedAt: 1, from, count: long.length, last: entry.last, session: { id: "s" }, state: null, messages: long.slice(from) };
-  assert.equal(parseTail(tail, "m", entry), tail);
+  assert.deepEqual(parseTail(tail, "m", entry), { ...tail, start: 0 });
   assert.equal(parseTail(tail, "m", { ...entry, count: long.length + 2 }), undefined, "the copy grew without its tail (a crash between writes)");
   assert.equal(parseTail(tail, "m", { ...entry, last: "other" }), undefined);
   assert.equal(parseTail(tail, "other", entry), undefined);
@@ -226,6 +226,9 @@ test("a tail is used only when it describes the copy the index knows", () => {
   assert.equal(parseTail({ ...tail, messages: [] }, "m", entry), undefined);
   assert.equal(parseTail({ ...tail, messages: [null] }, "m", entry), undefined);
   assert.equal(parseTail("{", "m", entry), undefined);
+  // A copy that starts past 0 (a capped window): its tail lies within it.
+  assert.deepEqual(parseTail(tail, "m", { ...entry, start: from })?.start, from);
+  assert.equal(parseTail(tail, "m", { ...entry, start: from + 1 }), undefined, "a tail from before the copy's start");
 });
 
 test("a tail asks for a delta; the whole copy goes under it; anything that does not fit is refused", () => {
@@ -260,7 +263,7 @@ test("a tail asks for a delta; the whole copy goes under it; anything that does 
   assert.equal(attachHead({ offset: 3, messages: [] }, long), undefined);
 });
 
-test("a whole answer from a session past the daemon's cap opens a window where it starts, and is never saved as a copy", () => {
+test("a whole answer from a session past the daemon's cap opens a window where it starts, kept as a copy from there", () => {
   const held = messages.slice(1);
   const window = mergeWindow({ offset: 0, messages: [] }, undefined, { from: 0, total: 3, base: 1, messages: held });
   assert.deepEqual(window, { offset: 1, messages: held });
@@ -268,6 +271,28 @@ test("a whole answer from a session past the daemon's cap opens a window where i
   assert.deepEqual(heldOfWindow(window), { since: 4, last: fingerprint(messages[3]) });
   assert.equal(mergeTranscript([], undefined, { from: 0, total: 3, base: 1, messages: held }), undefined, "not the transcript from its start");
   assert.deepEqual(mergeWindow(window, heldOfWindow(window), { from: 4, total: 5, messages: [{ role: "user", timestamp: 5 }] })?.messages.length, 4);
+
+  // Kept as a copy from index 1: the index says so, the file holds count - start lines.
+  const index = parseIndex({ v: 2, entries: { a: { machineId: "m", sessionId: "s", updatedAt: 1, viewedAt: 1, savedAt: 1, count: 4, last: fingerprint(messages[3]), start: 1, bytes: 9 } } });
+  const entry = index.get("a");
+  assert.equal(entry.start, 1);
+  assert.deepEqual(parseCopyLines(copyLines(held), entry), held);
+  assert.equal(parseCopyLines(copyLines(held.slice(1)), entry), undefined, "fewer lines than count - start");
+  assert.deepEqual(heldOfEntry(entry), { since: 4, last: fingerprint(messages[3]) }, "a delta is asked in the session's indices");
+  for (const start of [-1, 4, 1.5, "1"]) {
+    assert.equal(parseIndex({ v: 2, entries: { a: { ...entry, start } } }).size, 0, `start ${start}`);
+  }
+  // The same window again appends; a window from another start rewrites.
+  assert.equal(appendAt(entry, 9, [...held, { role: "user", timestamp: 6 }], 0, 1), 3);
+  assert.equal(appendAt(entry, 9, messages, 0, 0), undefined, "a whole copy from another start, even one ending the same");
+  assert.equal(appendAt(entry, 9, [{ role: "user", timestamp: 6 }], 4), 0, "a delta at its count");
+
+  // A tail painted from it reads the whole copy under it, from where the copy starts.
+  const tail = { offset: 3, messages: messages.slice(3) };
+  assert.deepEqual(attachHead(tail, held, 1), { offset: 1, messages: held });
+  assert.deepEqual(attachHead({ offset: 1, messages: held }, held, 1), { offset: 1, messages: held }, "the window is the copy");
+  assert.equal(attachHead({ offset: 0, messages }, held, 1), undefined, "the window reaches before the copy");
+  assert.equal(attachHead({ offset: 3, messages: [{ role: "user", timestamp: -1 }] }, held, 1), undefined, "disagrees where they meet");
 });
 
 test("a copy file holds one message per line and reads back only what the index knows", () => {

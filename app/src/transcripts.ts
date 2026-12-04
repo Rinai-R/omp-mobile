@@ -200,7 +200,7 @@ export async function loadCached(machineId: string, sessionId: string): Promise<
   if (text === undefined || tail === undefined) return undefined;
   const messages = parseCopyLines(text, entry);
   if (messages === undefined) return undefined;
-  return { v: 2, machineId, sessionId, updatedAt: tail.updatedAt, savedAt: tail.savedAt, session: tail.session, state: tail.state, messages };
+  return { v: 2, machineId, sessionId, updatedAt: tail.updatedAt, savedAt: tail.savedAt, session: tail.session, state: tail.state, messages, start: entry.start ?? 0 };
 }
 
 /**
@@ -213,7 +213,11 @@ export async function loadTail(machineId: string, sessionId: string): Promise<Ca
   return parseTail(await readJson(tailFile(cacheName(machineId, sessionId))), machineId, entry);
 }
 
-/** What a save brings: the whole copy (`from` 0), or the messages after the `from` the saved copy holds, ending in `last`. */
+/**
+ * What a save brings: the whole copy (`from` 0, its first message the
+ * transcript's message `start`), or the messages after the `from` the saved
+ * copy holds, ending in `last`.
+ */
 export interface CopyUpdate {
   updatedAt: number;
   session: SessionSummary;
@@ -221,6 +225,8 @@ export interface CopyUpdate {
   messages: AgentMessage[];
   /** Where `messages` start in the transcript; > 0 continues the saved copy, which must hold exactly that many. */
   from?: number;
+  /** For a whole copy: the transcript index of its first message (0, or where the daemon's capped window began). */
+  start?: number;
 }
 
 /**
@@ -253,18 +259,20 @@ async function store(machineId: string, sessionId: string, copy: CopyUpdate, vie
   if (!replaces(existing, copy.updatedAt)) return false;
   const from = copy.from ?? 0;
   if (from > 0 && (existing === undefined || existing.count !== from)) return false;
+  // Where the copy starts: a delta continues the saved copy, a whole copy says.
+  const start = from > 0 ? (existing?.start ?? 0) : (copy.start ?? 0);
   const lines = linesFile(name);
   const size = lines.exists ? (lines.size ?? undefined) : undefined;
-  let at = appendAt(existing, size, copy.messages, from);
+  let at = appendAt(existing, size, copy.messages, from, start);
   let whole = from === 0 ? copy.messages : undefined;
   if (at === undefined && whole === undefined) {
     // A delta onto a file the last save did not leave: rewrite it from the saved copy.
     const saved = await loadCached(machineId, sessionId);
-    if (saved === undefined || saved.messages.length !== from) return false;
+    if (saved === undefined || start + saved.messages.length !== from) return false;
     whole = [...saved.messages, ...copy.messages];
   }
-  const count = from + copy.messages.length;
-  if (count === 0) return false;
+  const count = from > 0 ? from + copy.messages.length : start + copy.messages.length;
+  if (count === start) return false;
   const last = copy.messages.length > 0 ? fingerprint(copy.messages[copy.messages.length - 1]) : (existing?.last ?? "");
   ROOT.create({ intermediates: true, idempotent: true });
   if (at !== undefined) {
@@ -276,8 +284,8 @@ async function store(machineId: string, sessionId: string, copy: CopyUpdate, vie
   // The tail: from the whole copy when it is here, else the old tail extended by the delta.
   let end: { from: number; messages: AgentMessage[] } | undefined;
   if (whole !== undefined) {
-    const start = tailStart(whole);
-    end = { from: start, messages: whole.slice(start) };
+    const cut = tailStart(whole);
+    end = { from: start + cut, messages: whole.slice(cut) };
   } else {
     // `from > 0`: `copy.messages` are the messages after the saved copy, which the old tail ends.
     const before = await loadTail(machineId, sessionId);
@@ -286,9 +294,9 @@ async function store(machineId: string, sessionId: string, copy: CopyUpdate, vie
   if (end === undefined) {
     const saved = await loadCached(machineId, sessionId);
     const all = saved === undefined ? undefined : [...saved.messages, ...copy.messages];
-    if (all === undefined || all.length !== count) return false;
-    const start = tailStart(all);
-    end = { from: start, messages: all.slice(start) };
+    if (all === undefined || start + all.length !== count) return false;
+    const cut = tailStart(all);
+    end = { from: start + cut, messages: all.slice(cut) };
   }
   const now = Date.now();
   const tail: CachedTail = {
@@ -316,6 +324,7 @@ async function store(machineId: string, sessionId: string, copy: CopyUpdate, vie
     savedAt: now,
     count,
     last,
+    ...(start > 0 ? { start } : {}),
     bytes: lines.size ?? undefined,
   });
   saveIndex();

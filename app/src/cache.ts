@@ -22,6 +22,8 @@ export interface CachedTranscript {
   session: SessionSummary;
   state: SessionState | null;
   messages: AgentMessage[];
+  /** The transcript index of `messages[0]`: 0, or where the daemon's window began for a session past its cap. */
+  start?: number;
 }
 
 /** What the index knows of a saved copy without reading it: enough to ask for a delta and to expire it. */
@@ -32,9 +34,18 @@ export interface CacheEntry {
   /** When the chat was last opened on this phone (the phone's clock); 0 if never. */
   viewedAt: number;
   savedAt: number;
-  /** How many messages the copy holds, and the fingerprint of the last. */
+  /**
+   * The transcript index just past the copy's last message (what `since` asks
+   * from), and the fingerprint of that message.
+   */
   count: number;
   last: string;
+  /**
+   * The transcript index of the copy's first message: 0, or for a session past
+   * the daemon's message cap, where the window it sent began. The copy file
+   * holds `count - start` lines.
+   */
+  start?: number;
   /**
    * The size in bytes of the copy's message file as last written (one message
    * per line): a file of another size was not left by the last save, so it is
@@ -122,7 +133,7 @@ export interface CachedTail {
   sessionId: string;
   updatedAt: number;
   savedAt: number;
-  /** Index of the first tail message in the whole copy. */
+  /** Transcript index of the first tail message. */
   from: number;
   /** The whole copy's size and last fingerprint: the tail describes that copy and no other. */
   count: number;
@@ -130,6 +141,8 @@ export interface CachedTail {
   session: SessionSummary;
   state: SessionState | null;
   messages: AgentMessage[];
+  /** Where the whole copy starts (from the index, not the file): the tail is the whole copy when `from` equals it. */
+  start?: number;
 }
 
 /**
@@ -195,20 +208,21 @@ export function mergeWindow(
 }
 
 /**
- * The whole transcript from a window and a copy that starts at 0 (the full
- * cached copy, read after the tail painted): the copy's messages before the
- * window, then the window. Undefined unless the copy reaches the window and
- * agrees with it where they meet.
+ * The whole transcript from a window and the whole cached copy read after the
+ * tail painted, which starts at transcript index `start` (0, or where a capped
+ * window began): the copy's messages before the window, then the window.
+ * Undefined unless the copy reaches the window and agrees with it where they meet.
  */
-export function attachHead(window: TranscriptWindow, head: readonly AgentMessage[]): TranscriptWindow | undefined {
-  if (window.offset === 0) return window;
-  if (window.messages.length === 0 || head.length <= window.offset) return undefined;
-  if (fingerprint(head[window.offset]) !== fingerprint(window.messages[0])) return undefined;
-  return { offset: 0, messages: [...head.slice(0, window.offset), ...window.messages] };
+export function attachHead(window: TranscriptWindow, head: readonly AgentMessage[], start = 0): TranscriptWindow | undefined {
+  if (window.offset <= start) return window.offset === start ? window : undefined;
+  const at = window.offset - start;
+  if (window.messages.length === 0 || head.length <= at) return undefined;
+  if (fingerprint(head[at]) !== fingerprint(window.messages[0])) return undefined;
+  return { offset: start, messages: [...head.slice(0, at), ...window.messages] };
 }
 
-/** A tail to paint first: read back, and only if it describes the copy the index knows. */
-export function parseTail(value: unknown, machineId: string, entry: Pick<CacheEntry, "sessionId" | "count" | "last">): CachedTail | undefined {
+/** A tail to paint first: read back, and only if it describes the copy the index knows (`start` is the index's). */
+export function parseTail(value: unknown, machineId: string, entry: Pick<CacheEntry, "sessionId" | "count" | "last" | "start">): CachedTail | undefined {
   if (value === null || typeof value !== "object") return undefined;
   const tail = value as Record<string, unknown>;
   if (tail.v !== 2 || tail.machineId !== machineId || tail.sessionId !== entry.sessionId) return undefined;
@@ -217,10 +231,11 @@ export function parseTail(value: unknown, machineId: string, entry: Pick<CacheEn
   if (tail.session === null || typeof tail.session !== "object") return undefined;
   if (!tail.messages.every((message) => message !== null && typeof message === "object")) return undefined;
   const messages = tail.messages as AgentMessage[];
-  // Its messages end the copy: they reach its count and its last is the copy's last.
-  if (messages.length === 0 || tail.from < 0 || tail.from + messages.length !== entry.count) return undefined;
+  // Its messages end the copy, within it: they reach its count and its last is the copy's last.
+  const start = entry.start ?? 0;
+  if (messages.length === 0 || tail.from < start || tail.from + messages.length !== entry.count) return undefined;
   if (fingerprint(messages[messages.length - 1]) !== entry.last) return undefined;
-  return value as CachedTail;
+  return { ...(value as CachedTail), start };
 }
 
 /** When a cached session was last active: its own last update, or the last time it was viewed here. */
@@ -312,8 +327,12 @@ export function parseIndex(value: unknown): Map<string, CacheEntry> {
     if (typeof entry.machineId !== "string" || typeof entry.sessionId !== "string") continue;
     if (!isNumber(entry.updatedAt) || !isNumber(entry.viewedAt) || !isNumber(entry.savedAt) || !isNumber(entry.count)) continue;
     if (typeof entry.last !== "string") continue;
+    // A copy that starts past the transcript's start still holds at least one message.
+    const start = entry.start === undefined ? 0 : entry.start;
+    if (!isNumber(start) || !Number.isSafeInteger(start) || start < 0 || start >= entry.count) continue;
     entries.set(name, {
       ...(isNumber(entry.bytes) ? { bytes: entry.bytes } : {}),
+      ...(start > 0 ? { start } : {}),
       machineId: entry.machineId,
       sessionId: entry.sessionId,
       updatedAt: entry.updatedAt,
@@ -338,13 +357,14 @@ export function copyLines(messages: readonly AgentMessage[]): string {
 
 /**
  * The messages of a copy file, if it holds the copy the index knows: at
- * least `count` lines (a save that did not finish may have left more), the
- * last of them fingerprinted `last`. Undefined for anything else.
+ * least `count - start` lines (a save that did not finish may have left
+ * more), the last of them fingerprinted `last`. Undefined for anything else.
  */
-export function parseCopyLines(text: string, entry: Pick<CacheEntry, "count" | "last">): AgentMessage[] | undefined {
+export function parseCopyLines(text: string, entry: Pick<CacheEntry, "count" | "last" | "start">): AgentMessage[] | undefined {
   const messages: AgentMessage[] = [];
+  const lines = entry.count - (entry.start ?? 0);
   let at = 0;
-  while (messages.length < entry.count) {
+  while (messages.length < lines) {
     const end = text.indexOf("\n", at);
     if (end === -1) return undefined;
     let message: unknown;
@@ -364,20 +384,25 @@ export function parseCopyLines(text: string, entry: Pick<CacheEntry, "count" | "
 /**
  * Where a save may append to the copy file instead of rewriting it: the index
  * in `messages` of the first message the file lacks, or undefined to rewrite.
- * `from` is where `messages` start in the transcript: 0 for a whole copy, the
- * saved count for a delta. Appending needs the file exactly as the last save
- * left it (`size` equals the recorded bytes) and `messages` to continue it.
+ * `from` is where a delta starts in the transcript (the saved count), 0 for a
+ * whole copy, which starts at transcript index `start`. Appending needs the
+ * file exactly as the last save left it (`size` equals the recorded bytes)
+ * and `messages` to continue it.
  */
 export function appendAt(
-  entry: Pick<CacheEntry, "count" | "last" | "bytes"> | undefined,
+  entry: Pick<CacheEntry, "count" | "last" | "bytes" | "start"> | undefined,
   size: number | undefined,
   messages: readonly AgentMessage[],
   from = 0,
+  start = 0,
 ): number | undefined {
   if (entry === undefined || entry.bytes === undefined || size !== entry.bytes || entry.count <= 0) return undefined;
   if (from > 0) return from === entry.count ? 0 : undefined;
-  if (messages.length < entry.count || fingerprint(messages[entry.count - 1]) !== entry.last) return undefined;
-  return entry.count;
+  // A whole copy from another start is another file.
+  if (start !== (entry.start ?? 0)) return undefined;
+  const held = entry.count - start;
+  if (messages.length < held || fingerprint(messages[held - 1]) !== entry.last) return undefined;
+  return held;
 }
 
 /**

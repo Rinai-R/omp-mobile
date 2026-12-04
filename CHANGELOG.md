@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Opening a long session is much faster, especially through the relay: a snapshot leaves out what only OMP reads (the provider's copy of the prompt, compaction blocks, signatures, a tool's trace), about a ninth of what it was on long sessions (4.1 MB → 0.5 MB). The phone now also keeps a copy of a session past the daemon's message cap (every long herdr or terminal session), so reopening it paints at once and fetches only what is new.
+
+### 中文
+
+- 打开长会话快了很多，经 relay 时尤其明显：快照不再带只有 OMP 才用的内容（发给模型的提示副本、压缩块、签名、工具 trace），长会话约为原来的九分之一（4.1 MB → 0.5 MB）。超过 daemon 消息上限的会话（所有长的 herdr / 终端会话）手机现在也会缓存，再次打开立即显示，只拉新增部分。
+
 ## v0.8.11
 
 - A session whose omp runs in a herdr terminal now opens on the phone through herdr instead of a takeover: the owner's omp keeps running in its terminal and the phone is one more way into it. The list marks it "herdr" (running and waiting as herdr reports), the chat says "via herdr t7". A message is typed into that omp once the owner's own draft is sent or cleared, Stop interrupts it, and a tool approval or question shows its dialog box with keys (↑ ↓ Enter Esc y n), which go in only while that same dialog is still up. Messages arrive whole, as omp writes them; photos and model switching wait for the omp-mobile extension bridge. Sessions outside herdr open as before. `omp-mobile --herdr auto|on|off` (default auto).

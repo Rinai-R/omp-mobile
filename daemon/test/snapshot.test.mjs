@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { Daemon, SessionEntry, phoneMessage, pruneBlobCache } from "../src/server.mjs";
+import { fingerprint } from "../src/transcripts.mjs";
 
 /** A PNG-ish payload big enough to be stashed. */
 const bytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8_000, 7)]);
@@ -99,4 +100,64 @@ test("a hydrated session holds the slim messages; /blobs serves the stashed imag
     socket.terminate();
     await daemon.close();
   }
+});
+
+test("a snapshot message leaves out what only OMP reads, and a message the app does not draw keeps only its place", () => {
+  const assistant = {
+    role: "assistant",
+    timestamp: 5,
+    responseId: "r1",
+    stopReason: "stop",
+    errorMessage: "",
+    model: "m",
+    inputTransformations: [{ text: "x".repeat(50_000) }],
+    contextSnapshot: { tokens: 1 },
+    usage: { input: 1 },
+    content: [
+      { type: "thinking", thinking: "why", thinkingSignature: "s".repeat(10_000) },
+      { type: "text", text: "answer", textSignature: "t" },
+      { type: "toolCall", id: "c1", name: "write", arguments: { path: "a.txt" } },
+    ],
+  };
+  const phone = phoneMessage(assistant, undefined);
+  for (const key of ["inputTransformations", "contextSnapshot", "usage"]) assert.equal(key in phone, false, key);
+  assert.deepEqual(phone.content, [
+    { type: "thinking", thinking: "why" },
+    { type: "text", text: "answer" },
+    { type: "toolCall", id: "c1", name: "write", arguments: { path: "a.txt" } },
+  ]);
+  // What the app reads stays.
+  assert.deepEqual([phone.role, phone.timestamp, phone.responseId, phone.stopReason, phone.model], ["assistant", 5, "r1", "stop", "m"]);
+  assert.equal(assistant.inputTransformations.length, 1, "OMP's message is untouched");
+  assert.equal(assistant.content[0].thinkingSignature.length, 10_000);
+
+  const summary = { role: "compactionSummary", timestamp: 7, summary: "s", blocks: ["b".repeat(100_000)], images: [{}], retainedPrompts: [] };
+  assert.deepEqual(phoneMessage(summary, undefined), { role: "compactionSummary", timestamp: 7 });
+  const custom = { role: "custom", timestamp: 8, toolCallId: "c9", customType: "x", content: "y".repeat(1_000), display: true };
+  assert.equal(fingerprint(phoneMessage(custom, undefined)), fingerprint(custom), "its fingerprint is the same, so the phone's copy still lines up");
+  // A part without a role (an approval's image) is not a message to reduce.
+  assert.deepEqual(phoneMessage({ content: [{ type: "image", data: "aGk=", mimeType: "image/png" }] }, undefined).content[0].data, "aGk=");
+  // Drawn roles are not reduced.
+  assert.equal(phoneMessage({ role: "system", timestamp: 1, content: "s" }, undefined).content, "s");
+  assert.equal(phoneMessage({ role: "user", timestamp: 1, content: "u" }, undefined).content, "u");
+});
+
+test("a session file read for /transcript is as slim as a snapshot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omp-mobile-file-slim-"));
+  const file = join(dir, "s.jsonl");
+  const lines = [
+    { type: "session", id: "s" },
+    { type: "message", message: { role: "user", timestamp: 1, content: "hi" } },
+    { type: "message", message: { role: "assistant", timestamp: 2, responseId: "r", inputTransformations: ["x".repeat(20_000)], content: [{ type: "text", text: "ok" }] } },
+    { type: "message", message: { role: "toolResult", timestamp: 3, toolCallId: "c", content: [], details: { trace: "t".repeat(20_000), diff: "d" } } },
+    { type: "message", message: { role: "compactionSummary", timestamp: 4, blocks: ["b".repeat(20_000)] } },
+  ];
+  writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  const daemon = new Daemon({ host: "127.0.0.1", port: 0, cwd: dir, ompHome: dir, registryFile: join(dir, "sessions.json") }, "t".repeat(48));
+  const read = await daemon.fileTranscript(file);
+  assert.equal(read.messages.length, 4, "every message keeps its place");
+  assert.equal("inputTransformations" in read.messages[1], false);
+  assert.deepEqual(read.messages[2].details, { diff: "d" });
+  assert.deepEqual(read.messages[3], { role: "compactionSummary", timestamp: 4 });
+  assert.ok(JSON.stringify(read.messages).length < 1_000);
 });
