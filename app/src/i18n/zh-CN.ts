@@ -40,7 +40,7 @@ export const zhCN: Record<Key, Message> = {
   "settings.about.app": "OMP Mobile",
   "settings.updates.releases": "发布记录",
   "settings.updates.selectHint": "长按选择文字",
-  "settings.updates.selectingHint": "长按一个词选择部分文字，或复制全部。",
+  "settings.updates.selectingHint": "长按一个词选择部分文字，或用下方「复制全部」。",
   "settings.updates.copyAll": "复制全部",
   "settings.updates.openFailed": "无法打开发布页面。",
   "settings.updates.check": "检查更新",

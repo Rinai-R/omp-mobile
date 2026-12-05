@@ -42,6 +42,10 @@ export function UpdateSheet({ sheet, installed }: { sheet: ApkUpdateState["sheet
   const listPressedAt = useRef(0);
   const listPressIn = useCallback(() => { listPressedAt.current = Date.now(); }, []);
   const openReleases = useCallback(() => void Linking.openURL(RELEASES_PAGE).catch(() => undefined), []);
+  // The selected note's text, copied from the fixed footer: that button stays in view while the list scrolls.
+  const selectedNotes = offer?.versions.find((entry) => entry.version === selecting);
+  const copyText = selectedNotes === undefined ? "" : notesFor(selectedNotes.notes, getLanguage());
+  const [copied, copy] = useCopy(copyText);
 
   return (
     <>
@@ -82,6 +86,7 @@ export function UpdateSheet({ sheet, installed }: { sheet: ApkUpdateState["sheet
             onClose={sheet.onClose}
             onReleases={openReleases}
             onAskCancel={() => setConfirmCancel(true)}
+            copyAll={selectedNotes === undefined ? undefined : { copied, onCopy: copy }}
           />
         </SheetSurface>
       </SheetHost>
@@ -171,9 +176,7 @@ function Entry({
   select: (event: SelectionEvent) => void;
 }): ReactNode {
   const styles = useStyles(createStyles);
-  const colors = useColors();
   const notes = notesFor(entry.notes, getLanguage());
-  const [copied, copy] = useCopy(notes);
   // The press lifts: its length decides it (a scroll never lifts; the scroll view takes it first).
   const pressedAt = useRef(0);
   const onPressIn = useCallback(() => { pressedAt.current = Date.now(); }, []);
@@ -193,18 +196,6 @@ function Entry({
       <View style={styles.selecting}>
         <Text style={styles.selectHint}>{t("settings.updates.selectingHint")}</Text>
         <Markdown text={notes} />
-        <View style={styles.selectTail}>
-          <Pressable
-            onPress={copy}
-            hitSlop={8}
-            style={({ pressed }) => [styles.copyAll, pressed && styles.pressed]}
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.updates.copyAll")}
-          >
-            {copied ? <CheckGlyph size={15} color={colors.ok} /> : <CopyGlyph size={15} color={colors.fgMuted} />}
-            <Text style={copied ? styles.copyAllDone : styles.copyAllText}>{copied ? t("turn.copied") : t("settings.updates.copyAll")}</Text>
-          </Pressable>
-        </View>
       </View>
     );
   } else {
@@ -252,12 +243,15 @@ function Footer({
   onClose,
   onReleases,
   onAskCancel,
+  copyAll,
 }: {
   status: UpdateStatus;
   onPrimary: () => void;
   onClose: () => void;
   onReleases: () => void;
   onAskCancel: () => void;
+  /** Set while a release's notes are selected: copies them, from here so the button stays in view. */
+  copyAll?: { copied: boolean; onCopy: () => void };
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
@@ -269,6 +263,18 @@ function Footer({
           {note.tone === "ok" ? <CheckGlyph size={14} color={colors.ok} /> : <WarningGlyph size={14} color={note.tone === "warn" ? colors.warn : colors.fgFaint} />}
           <Text style={note.tone === "ok" ? styles.noteOk : note.tone === "warn" ? styles.noteWarn : styles.noteText}>{note.text}</Text>
         </View>
+      ) : null}
+      {copyAll !== undefined ? (
+        <Pressable
+          onPress={copyAll.onCopy}
+          hitSlop={8}
+          style={({ pressed }) => [styles.copyAll, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={t("settings.updates.copyAll")}
+        >
+          {copyAll.copied ? <CheckGlyph size={15} color={colors.ok} /> : <CopyGlyph size={15} color={colors.fgMuted} />}
+          <Text style={copyAll.copied ? styles.copyAllDone : styles.copyAllText}>{copyAll.copied ? t("turn.copied") : t("settings.updates.copyAll")}</Text>
+        </Pressable>
       ) : null}
       {status.kind === "downloading" ? (
         <Progress percent={status.percent} />
@@ -395,8 +401,7 @@ function createStyles(c: Palette) {
     detail: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.fgFaint, marginTop: 2 },
     selecting: { borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: c.accentB, backgroundColor: c.well, padding: 12 },
     selectHint: { ...label, fontSize: 9.5, lineHeight: 13, letterSpacing: 1.2, color: c.accentB, marginBottom: 8 },
-    selectTail: { flexDirection: "row", justifyContent: "flex-end", marginTop: 10 },
-    copyAll: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 10, borderRadius: radius.sm },
+    copyAll: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 40, borderRadius: radius.lg, backgroundColor: c.well },
     copyAllText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
     copyAllDone: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.ok },
     pressed: { backgroundColor: c.hover },

@@ -41,7 +41,7 @@ export const en = {
   "settings.about.app": "OMP Mobile",
   "settings.updates.releases": "Release history",
   "settings.updates.selectHint": "Long-press to select text",
-  "settings.updates.selectingHint": "Long-press a word to select part of it, or copy all.",
+  "settings.updates.selectingHint": "Long-press a word to select part of it, or use Copy all below.",
   "settings.updates.copyAll": "Copy all",
   "settings.updates.openFailed": "Could not open the releases page.",
   "settings.updates.check": "Check for updates",
