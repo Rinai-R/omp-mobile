@@ -47,6 +47,7 @@ test("the Chinese catalog is translated, not copied", () => {
     "machines.addSheet.token",
     "machines.addSheet.tokenPlaceholder",
     "settings.updates.span",
+    "viewer.counter",
   ]);
   const same = Object.keys(en).filter((key) => JSON.stringify(en[key]) === JSON.stringify(zh[key]) && /[A-Za-z]{2,}/.test(JSON.stringify(en[key])));
   assert.deepEqual(same.filter((key) => !allowed.has(key)), []);

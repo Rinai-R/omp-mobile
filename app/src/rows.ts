@@ -1,6 +1,6 @@
 import type { ChatItem, MessageItem, NoticeItem, ToolItem } from "./types";
 import { t, type Key } from "./i18n/index.ts";
-import { writtenPaths } from "./files.ts";
+import { SEND_TOOL } from "./files.ts";
 
 /**
  * The transcript as the chat screen lays it out: one conversation column.
@@ -9,7 +9,9 @@ import { writtenPaths } from "./files.ts";
  * then its work (each stretch of tool calls as one activity row, a reply's
  * thinking as one thinking row) and its prose follow as plain rows, and a
  * tail with copy and the time closes it. The work rows belong to their turn
- * (`turn`): collapsing the divider hides them and leaves the answer.
+ * (`turn`): collapsing the divider hides them and leaves the answer. A file
+ * the agent sent to the phone (`send_to_phone`) is not work: it is its own
+ * row where its call is, and stays when the turn folds.
  *
  * Every row carries `gap`, the space above it, so the column keeps one
  * rhythm: tight between work rows, roomier around prose and between turns.
@@ -32,9 +34,11 @@ export type Row =
   | { kind: "thinking"; id: string; gap: number; turn: string; item: MessageItem }
   | { kind: "activity"; id: string; gap: number; turn: string; steps: Step[]; running: boolean; failed: number }
   | { kind: "reply"; id: string; gap: number; turn?: string; item: MessageItem }
+  /** A `send_to_phone` call: the file it sent (or is sending, or was refused). */
+  | { kind: "sent"; id: string; gap: number; turn: string; tool: ToolItem }
   | { kind: "error"; id: string; gap: number; item: MessageItem }
-  /** `last`: the turn's last answer, where a fork from this turn cuts. `written`: the paths its calls wrote, as they named them. */
-  | { kind: "tail"; id: string; gap: number; text: string; at?: number; last?: MessageItem; written: string[] }
+  /** `last`: the turn's last answer, where a fork from this turn cuts. */
+  | { kind: "tail"; id: string; gap: number; text: string; at?: number; last?: MessageItem }
   | { kind: "notice"; id: string; gap: number; item: NoticeItem };
 
 /** How a finished turn ended. */
@@ -129,8 +133,7 @@ export function layoutRows(items: readonly ChatItem[], streaming = false): Row[]
         .filter((value) => value !== "")
         .join("\n\n");
       if (!running && text !== "") {
-        const written = [...new Set(turnItems.flatMap((item) => (item.kind === "tool" ? writtenPaths(item) : [])))];
-        push<"tail">({ kind: "tail", id: `tail:${current.id}`, text, at: current.endedAt, last: answers.at(-1), written });
+        push<"tail">({ kind: "tail", id: `tail:${current.id}`, text, at: current.endedAt, last: answers.at(-1) });
       }
     }
     turn = undefined;
@@ -174,6 +177,11 @@ export function layoutRows(items: readonly ChatItem[], streaming = false): Row[]
       return;
     }
     turnItems.push(item);
+    if (item.kind === "tool" && item.name === SEND_TOOL) {
+      activity = undefined;
+      push<"sent">({ kind: "sent", id: `sent:${item.id}`, turn: head(item.id).id, tool: item });
+      return;
+    }
     if (item.kind === "tool") {
       step({ kind: "tool", tool: item }, item.id);
       return;
@@ -216,7 +224,9 @@ export function rowAt(rows: readonly Row[], timestamp: number): number {
         ? [row.item.createdAt]
         : row.kind === "activity"
           ? row.steps.map((step) => (step.kind === "thought" ? step.item.createdAt : step.tool.startedAt))
-          : [];
+          : row.kind === "sent"
+            ? [row.tool.startedAt]
+            : [];
     for (const time of times) {
       if (time === undefined || time > timestamp || time <= bestAt) continue;
       best = index;

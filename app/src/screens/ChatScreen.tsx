@@ -18,7 +18,7 @@ import Reanimated, { useAnimatedRef, useAnimatedScrollHandler, useReducedMotion,
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import * as Attention from "../../modules/omp-attention/src";
-import { FILES_FEATURE, FORK_FEATURE, HttpError, SessionSocket, daemonFeatures, fetchTranscript, forkSession, knownFeatures, openSession, takeOverSession, type OpenFailure } from "../api";
+import { FILES_FEATURE, FORK_FEATURE, HttpError, SENT_FILES_FEATURE, SessionSocket, daemonFeatures, fetchTranscript, forkSession, knownFeatures, openSession, takeOverSession, type OpenFailure } from "../api";
 import { attachHead, heldOfWindow, mergeWindow, type Held, type TranscriptWindow } from "../cache";
 import { t } from "../i18n/index.ts";
 import { MAX_ATTACHMENTS, pickPhotos, type Attachment } from "../attachments";
@@ -35,6 +35,8 @@ import { draftKeys, readDraft, writeDraft } from "../drafts";
 import { GlassTarget } from "../../modules/omp-glass/src";
 import { BackGlyph, ChevronDownGlyph, CopyGlyph, FileGlyph, ForkGlyph, WarningGlyph } from "../components/icons";
 import { FileLinksContext, SessionFilesSheet, useSessionFiles } from "../components/FileCards";
+import { GalleryProvider } from "../components/ImageViewer";
+import { galleryOf } from "../gallery";
 import { ModelSheet } from "../components/ModelSheet";
 import { TodoPanel } from "../components/TodoPanel";
 import { SubagentLinksContext, useSessionSubagents } from "../components/SubagentLinks";
@@ -666,15 +668,18 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   }, [connected, opening, failure]);
 
   const streaming = state?.isStreaming === true;
-  /** Turns seen ending here: each may have written files, so the file list is asked again. */
+  /** Turns seen ending here: each may have sent files, so the list of them is asked again. */
   const [turnsEnded, setTurnsEnded] = useState(0);
   const wasStreaming = useRef(streaming);
   useEffect(() => {
     if (wasStreaming.current && !streaming) setTurnsEnded((value) => value + 1);
     wasStreaming.current = streaming;
   }, [streaming]);
-  const canFiles = features.includes(FILES_FEATURE) || knownFeatures(machine).includes(FILES_FEATURE);
-  const sessionFiles = useSessionFiles(machine, initialSession.id, session.cwd, canFiles, turnsEnded);
+  const has = (feature: string) => features.includes(feature) || knownFeatures(machine).includes(feature);
+  const canFiles = has(FILES_FEATURE);
+  // Only a daemon that knows `send_to_phone` lists what was sent; an older one's list is every file a session touched.
+  const canSent = canFiles && has(SENT_FILES_FEATURE);
+  const sessionFiles = useSessionFiles(machine, initialSession.id, session.cwd, canFiles, canSent, turnsEnded);
   const [filesOpen, setFilesOpen] = useState(false);
 
   const send = useCallback(() => {
@@ -858,6 +863,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     return { shown: marked, queuedElsewhere: left };
   }, [items, queued]);
   const rows = useMemo(() => layoutRows(shown, streaming).reverse(), [shown, streaming]);
+  /** The chat's pictures, oldest first, for the image viewer to page through. */
+  const gallery = useMemo(() => galleryOf(rows).reverse(), [rows]);
   /** The open step as it is now: a running tool's output keeps arriving while its sheet is open. */
   const openStep = useMemo(() => {
     if (step === null || step.kind !== "tool") return step;
@@ -1095,7 +1102,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   return (
     <SubagentLinksContext.Provider value={subagentLinks}>
     <FileLinksContext.Provider value={sessionFiles.value}>
-    // Every touch in the chat (the list, the composer, the jump pill) is what a text selection's hold listens to.
+    <GalleryProvider items={gallery} machine={machine} sessionId={sessionFiles.value?.sessionId}>
+    {/* Every touch in the chat (the list, the composer, the jump pill) is what a text selection's hold listens to. */}
     <View
       style={styles.root}
       onTouchStart={onTouchStart}
@@ -1232,7 +1240,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           </View>
           </GlassPanel>
           </GlassPressable>
-          {canFiles ? (
+          {canSent ? (
             <GlassButton
               target={transcriptGlass}
               onPress={() => {
@@ -1442,6 +1450,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         )}
       />
     </View>
+    </GalleryProvider>
     </FileLinksContext.Provider>
     </SubagentLinksContext.Provider>
   );
