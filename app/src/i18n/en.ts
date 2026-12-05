@@ -405,7 +405,6 @@ export const en = {
   "session.waiting": "waiting for you",
   "session.running": "running",
   "session.answer": "answer",
-  "session.working": "working",
   "sessions.title": "Sessions",
   "sessions.new": "New",
   "sessions.newOn": "New session on {name}",
