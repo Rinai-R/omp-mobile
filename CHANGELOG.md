@@ -4,11 +4,11 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
-- Long-press a release's notes in the update sheet to copy them: hold still, then lift. Scrolling over the notes copies nothing, and the notes no longer select text.
+- Long-press a release's notes in the update sheet to select part of them: a still long press turns that release's notes selectable, with a Copy all button. Scrolling, a tap elsewhere, or closing the sheet leaves selection mode; the notes are not selectable otherwise, so a slow drag still just scrolls.
 
 ### 中文
 
-- 在更新页长按某个版本的更新说明即可复制：按住不动，松手即复制。滑动经过说明文字不会复制，说明文字也不再可选中。
+- 在更新页长按某个版本的更新说明，可以选中其中一部分文字：按住不动即进入选择模式，说明文字可选，并出现「复制全部」按钮。滑动、点别处或关闭页面会退出选择模式；其他时候说明文字不可选，慢慢滑动仍然只是滚动。
 
 ## v0.9.2
 
