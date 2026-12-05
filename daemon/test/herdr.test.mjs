@@ -203,7 +203,8 @@ test("the fake herdr's world is replaced whole: what reads it while it changes s
     assert.equal(herdr.online, true);
   } finally {
     herdr.close();
-    rmSync(fake.dir, { recursive: true, force: true });
+    // Its fakes may still be dropping temp files there for a moment after `close`.
+    rmSync(fake.dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -460,16 +461,38 @@ test("a paste herdr does not take, or takes only as typing, fails without sendin
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
+    // The hung paste's `hc connect` is killed at the timeout, and a killed one can still log its input and write the
+    // world for a while on a loaded machine (`slowPaste` and `lingerOnKill` make it do so): count and change the world
+    // only once it is gone. Only "no such process" means gone: a call logged without its pid fails rather than not waiting.
+    const gone = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        if (error.code === "ESRCH") return true;
+        throw error;
+      }
+    };
     fake.set((world) => {
       world.hangPaste = true;
+      world.slowPaste = 400;
+      world.lingerOnKill = 600;
     });
+    const started = Date.now();
     await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /did not take the paste/);
+    // Its own timeout, not the default 10 s.
+    assert.ok(Date.now() - started < 5_000, `the paste gave up after ${Date.now() - started} ms`);
+    await until(() => fake.calls("terminal.attach").every((call) => gone(call.pid)), "the hung paste's hc connect to end");
     daemon.herdr.pasteTimeoutMs = pasteTimeoutMs;
-    // Whether the hung paste got in before the timeout depends on how fast `hc connect` started.
+    // Whether the hung paste got in before the timeout depends on how fast `hc connect` started; if it did, herdr took
+    // its CLOSE right away and its input `slowPaste` later, before that connection ended.
     const hung = fake.calls("input").length;
     assert.ok(hung <= 1);
+    assert.equal(hung, fake.calls("close").length, "the hung paste's input is counted, however late it came");
     fake.set((world) => {
       world.hangPaste = false;
+      world.slowPaste = undefined;
+      world.lingerOnKill = undefined;
       world.attachAutomaticInput = false;
     });
     await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /without typing as its owner/);

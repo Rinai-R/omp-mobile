@@ -12,7 +12,9 @@
  * (`╰─ …` its last line), by `pasteAs[t]`: "image" (default: one image chip
  * per pasted path), "text" (the paths stay as text, with omp's status), or
  * "nothing" (no change). `keepOnCtrlU` leaves the composer as it is; `ctrlUShows`
- * is what Ctrl+U leaves on it (omp's prediction coming back).
+ * is what Ctrl+U leaves on it (omp's prediction coming back). As on a loaded
+ * machine: `slowPaste` (ms) takes a paste that much later, `lingerOnKill` (ms)
+ * keeps a killed connection going that long before it exits.
  * Never talks to a real herdr-core.
  */
 import { appendFileSync } from "node:fs";
@@ -37,10 +39,17 @@ const frame = (channel, kind, payload) => {
   process.stdout.write(Buffer.concat([head, payload]));
 };
 const out = (value) => (framed ? frame(0, 0, Buffer.from(JSON.stringify(value))) : process.stdout.write(`${JSON.stringify(value)}\n`));
+// Each call with the pid of the connection that took it: a test can wait for a connection it had killed to be gone.
 const log = (value) => {
-  if (logFile) appendFileSync(logFile, `${JSON.stringify(value)}\n`);
+  if (logFile) appendFileSync(logFile, `${JSON.stringify({ ...value, pid: process.pid })}\n`);
 };
 const find = (name) => world().terminals.find((terminal) => terminal.address === name || terminal.name === name);
+
+process.on("SIGTERM", () => {
+  const linger = world().lingerOnKill;
+  if (Number.isInteger(linger)) setTimeout(() => process.exit(143), linger);
+  else process.exit(143);
+});
 
 /**
  * Replace the composer line (the screen's last `╰─` line) of terminal `address`, with `status` lines above it.
@@ -94,8 +103,15 @@ process.stdin.on("data", (chunk) => {
       if (world().exitOnPaste === true) process.exit(1);
       if (world().hangPaste !== true) frame(channel, 2, Buffer.alloc(0));
     } else {
-      log({ method: "input", params: { terminal: channels.get(channel), kind, text: payload.toString("utf8") } });
-      pasted(channels.get(channel), payload.toString("utf8"));
+      const terminal = channels.get(channel);
+      const text = payload.toString("utf8");
+      const take = () => {
+        log({ method: "input", params: { terminal, kind, text } });
+        pasted(terminal, text);
+      };
+      const slow = world().slowPaste;
+      if (Number.isInteger(slow)) setTimeout(take, slow);
+      else take();
     }
   }
 });
