@@ -43,7 +43,11 @@ export function Segmented<K extends string>({
         {options.map((option, at) => (
           <Pressable
             key={option.key}
-            onPress={() => onChange(option.key)}
+            onPress={() => {
+              // The pill moves now; the page under it regroups after.
+              lens.moveTo(at);
+              onChange(option.key);
+            }}
             style={styles.segment}
             accessibilityRole="tab"
             accessibilityState={{ selected: option.key === value }}

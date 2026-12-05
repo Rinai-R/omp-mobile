@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import Reanimated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
@@ -6,6 +6,7 @@ import type { Attachment } from "../attachments";
 import { QUICK, QUICK_CSS, popIn, popOut } from "../motion";
 import { levelLabel } from "../ompText";
 import { t } from "../i18n/index.ts";
+import { useDraft } from "../drafts";
 import { SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { BrandMark } from "./brand";
 import { CameraGlyph, CloseGlyph, ImageGlyph, PlusGlyph, SendGlyph, StopGlyph } from "./icons";
@@ -22,9 +23,8 @@ const ROW = 48;
  * the text and send or stop. Messages OMP holds for its next step
  * sit on their own glass above.
  */
-export function Composer({
-  draft,
-  onChangeDraft,
+export const Composer = memo(function Composer({
+  draftKey,
   attachments,
   onRemoveAttachment,
   onAttach,
@@ -43,8 +43,8 @@ export function Composer({
   inputRef,
   glass,
 }: {
-  draft: string;
-  onChangeDraft: (text: string) => void;
+  /** Where the typed text lives (`drafts.ts`): it outlives this screen, and a keystroke renders only the composer. */
+  draftKey: string;
   attachments: readonly Attachment[];
   onRemoveAttachment: (id: string) => void;
   onAttach: (source: "library" | "camera") => void;
@@ -72,6 +72,7 @@ export function Composer({
   const styles = useStyles(createStyles);
   const colors = useColors();
   const [menu, setMenu] = useState(false);
+  const [draft, setDraft] = useDraft(draftKey);
   const hasContent = draft.trim() !== "" || attachments.length > 0;
   const mode: "send" | "stop" | "idle" = hasContent ? "send" : streaming ? "stop" : "idle";
   const disabled = readOnly || !connected || mode === "idle";
@@ -204,7 +205,7 @@ export function Composer({
             <TextInput
               ref={inputRef}
               value={draft}
-              onChangeText={onChangeDraft}
+              onChangeText={setDraft}
               onFocus={() => setMenu(false)}
               editable={!readOnly}
               placeholder={
@@ -248,7 +249,7 @@ export function Composer({
       </View>
     </View>
   );
-}
+});
 
 /** Small, so the face that leaves and the one that arrives overlap without either reading as a pop. */
 const FACE_SCALE = 0.8;

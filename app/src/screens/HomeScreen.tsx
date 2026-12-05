@@ -19,6 +19,7 @@ import { attentionCount, folderOf, groupSessions } from "../sessionGroups";
 import { noteSessions, togglePin, useSessionMarks } from "../sessionMarks";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { dropTranscript } from "../transcripts";
+import { clearDrafts, draftKeys, useDraft } from "../drafts";
 import { useLanguage } from "../i18n/native.ts";
 import { t } from "../i18n/index.ts";
 import type { Machine, SessionSummary } from "../types";
@@ -73,7 +74,8 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
     wasActive.current = active;
   }, [active, refresh]);
   const [creating, setCreating] = useState(false);
-  const [cwd, setCwd] = useState("");
+  // Kept in the draft store: a sheet swiped away by accident, or a home rebuilt for another computer, keeps the folder.
+  const [cwd, setCwd] = useDraft(draftKeys.newSession(machine.id));
   const [busy, setBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   /** The session whose Close is being confirmed, and what the last close failed with. */
@@ -101,13 +103,13 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
   if (newRequest !== lastRequest) {
     setLastRequest(newRequest);
     if (newRequest > 0) {
-      setCwd("");
       setCreateError(null);
       setCreating(true);
     }
   }
 
-  const [query, setQuery] = useState("");
+  // Memory only: kept while the app runs, so a home rebuilt for another computer and back keeps the search.
+  const [query, setQuery] = useDraft(draftKeys.search(machine.id), false);
   // Pinned, and when each was last looked at: what makes a session "done".
   const marks = useSessionMarks(machine.id);
   useEffect(() => {
@@ -161,6 +163,7 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
     try {
       const session = await createSession(machine, cwd.trim() === "" ? undefined : cwd.trim());
       setCreating(false);
+      setCwd("");
       setSessions((current) => [session, ...(current ?? []).filter((item) => item.id !== session.id)]);
       onOpen(machine, session);
     } catch (cause) {
@@ -168,7 +171,7 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
     } finally {
       setBusy(false);
     }
-  }, [cwd, machine, onOpen, setSessions]);
+  }, [cwd, machine, onOpen, setCwd, setSessions]);
 
   /** A long press: the session's actions (pin, fork, close). */
   const longPress = useCallback(
@@ -201,6 +204,7 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
       void deleteSession(machine, session.id)
         .then(() => {
           dropTranscript(machine.id, session.id);
+          clearDrafts(draftKeys.composer(machine.id, session.id));
           setSessions((current) => (current ?? []).filter((item) => item.id !== session.id));
         })
         .catch((cause: unknown) =>
@@ -211,7 +215,6 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
   );
 
   const openCreate = useCallback(() => {
-    setCwd("");
     setCreateError(null);
     setCreating(true);
   }, []);

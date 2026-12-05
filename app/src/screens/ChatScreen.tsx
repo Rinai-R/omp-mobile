@@ -9,11 +9,12 @@ import {
   StyleSheet,
   Text,
   View,
+  type GestureResponderEvent,
   type ListRenderItem,
   type TextInput,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Reanimated, { useAnimatedScrollHandler, useReducedMotion, useSharedValue } from "react-native-reanimated";
+import Reanimated, { useAnimatedRef, useAnimatedScrollHandler, useReducedMotion, useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import * as Attention from "../../modules/omp-attention/src";
@@ -30,6 +31,7 @@ import { EmptyHero } from "../components/EmptyHero";
 import { Composer } from "../components/Composer";
 import { GLASS_BUTTON, GlassButton, GlassPanel, GlassPressable, ScrollEdge } from "../components/Glass";
 import { markSeen } from "../sessionMarks";
+import { draftKeys, readDraft, writeDraft } from "../drafts";
 import { GlassTarget } from "../../modules/omp-glass/src";
 import { BackGlyph, ChevronDownGlyph, CopyGlyph, FileGlyph, ForkGlyph, WarningGlyph } from "../components/icons";
 import { FileLinksContext, SessionFilesSheet, useSessionFiles } from "../components/FileCards";
@@ -39,7 +41,7 @@ import { SubagentLinksContext, useSessionSubagents } from "../components/Subagen
 import { SubagentScreen } from "../components/Subagents";
 import { isAgentCall } from "../subagents";
 import { ToolSheet } from "../components/ToolSheet";
-import { SendFlightLayer, TranscriptFolds, TranscriptRow } from "../components/Transcript";
+import { SendFlightLayer, TranscriptFolds, TranscriptRow, type ListPin } from "../components/Transcript";
 import { Banner, Button, ConfirmSheet, Sheet } from "../components/ui";
 import { haptic } from "../haptics";
 import { popIn, popOut } from "../motion";
@@ -53,6 +55,7 @@ import { keepLive, prependHistory } from "../liveRows";
 import { refreshTranscript, setSyncOnScreen } from "../sync";
 import { loadCached, loadTail, markViewed, saveCached } from "../transcripts";
 import { useSendFlight } from "../sendFlight";
+import { HOLD_CAP_MS, IDLE, LONG_PRESS_MS, holdAnchor, holdEnd, holdMove, holdStart, holdTick, type Hold } from "../selectionHold";
 import type {
   AgentMessage,
   ApprovalRequest,
@@ -84,6 +87,8 @@ const ASK_AFTER = 3;
 const UNREACHABLE_AFTER_MS = 5_000;
 /** How far from the newest message (px) still counts as "at the bottom". */
 const NEAR_BOTTOM = 160;
+/** Rows the transcript renders first, newest first; the list keeps them mounted (`holdAnchor`). */
+const INITIAL_ROWS = 14;
 /** How long a reopened chat waits for enough of its transcript to put the reader back where they were. */
 const RESTORE_WITHIN_MS = 2_500;
 /** The composer's gap to the screen's sides and the home indicator. */
@@ -134,6 +139,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const pillIn = useMemo(() => popIn(reduced), [reduced]);
   const pillOut = useMemo(() => popOut(reduced), [reduced]);
   const listRef = useRef<FlatList<Row>>(null);
+  /** The same list for the UI thread: a row that unfolds moves it every frame (`ListPin`). */
+  const listUI = useAnimatedRef<FlatList<Row>>();
   /** The transcript as the header's and composer's glass show it. */
   const transcriptGlass = useRef<View>(null);
   const composerInput = useRef<TextInput>(null);
@@ -146,7 +153,8 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const [failure, setFailure] = useState<OpenFailure | null>(null);
   const failedRef = useRef(false);
   failedRef.current = failure !== null;
-  const [draft, setDraft] = useState("");
+  // The composer's text lives in the draft store: it outlives this screen (back, another session, a killed app).
+  const draftKey = draftKeys.composer(machine.id, initialSession.id);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -476,7 +484,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               // The daemon refused the prompt: give the text and photos back instead of losing them.
               pending.current = null;
               setItems((current) => dropEchoed(current, refused.text));
-              setDraft((current) => (current === "" ? refused.text : current));
+              if (readDraft(draftKey) === "") writeDraft(draftKey, refused.text);
               setAttachments((current) =>
                 current.length === 0 ? refused.attachments : current,
               );
@@ -670,6 +678,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const [filesOpen, setFilesOpen] = useState(false);
 
   const send = useCallback(() => {
+    const draft = readDraft(draftKey);
     const text = draft.trim();
     if ((text === "" && attachments.length === 0) || socketRef.current === null) return;
     const message =
@@ -687,7 +696,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     pending.current = { text: draft, attachments };
     // Shown at once: OMP's own copy, which replaces it, can take seconds over a relay.
     setItems((current) => [...current, localUserMessage(text, attachments.map((item) => ({ data: item.data, mimeType: item.mimeType })))]);
-    setDraft("");
+    writeDraft(draftKey, "");
     setAttachments([]);
     setState((current) =>
       current === null ? current : { ...current, isStreaming: true },
@@ -696,7 +705,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     listRef.current?.scrollToOffset({ offset: 0, animated: !fly });
     // awayUI and flight are stable (declared below / created once).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attachments, draft]);
+  }, [attachments, draftKey]);
 
   const abort = useCallback(() => {
     socketRef.current?.send({ type: "abort" });
@@ -885,15 +894,57 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   /** The list runs the full height under both glass bars; their measured heights are its insets. */
   const [topH, setTopH] = useState(() => insets.top + 54);
   const [bottomH, setBottomH] = useState(() => insets.bottom + 64);
-  /** A row opened or closed on a tap: move the list by what it gained, so the tapped header stays put. */
-  const shift = useCallback(
-    (delta: number) => {
-      const next = Math.max(0, scrollY.get() + delta);
-      scrollY.set(next);
-      listRef.current?.scrollToOffset({ offset: next, animated: false });
-    },
-    [scrollY],
-  );
+  /** A row opened or closed on a tap moves the list by what it gains, on the UI thread, so the tapped header stays put. */
+  const pin = useMemo<ListPin>(() => ({ list: listUI, offset: scrollY }), [listUI, scrollY]);
+  /**
+   * A text selection holds the list still (`selectionHold.ts`). New rows keep arriving at the
+   * newest end, and the row the long press landed on stays where it is on screen while they do,
+   * however the rows under it grow or shrink, so the selection and its menu do not move. Once the
+   * user is done, a list that was following the newest message follows it again.
+   */
+  const hold = useRef<Hold>(IDLE);
+  const holdTimer = useRef<number | undefined>(undefined);
+  /** Set by the row a finger goes down on (its touch reaches the row before the screen); taken by the screen's. */
+  const touchedRow = useRef<string | undefined>(undefined);
+  const onRowTouch = useCallback((id: string) => {
+    touchedRow.current = id;
+  }, []);
+  /** The row under the finger that is down: the held row once the press turns long. None outside the rows. */
+  const pressRow = useRef<string | undefined>(undefined);
+  const [heldRow, setHeldRow] = useState<string | null>(null);
+  /** Whether the list was at its newest end when the hold began: it goes back there after. */
+  const followAfterHold = useRef(false);
+  const applyHold = useCallback((next: Hold) => {
+    const before = hold.current;
+    const was = before.held;
+    hold.current = next;
+    clearTimeout(holdTimer.current);
+    // The next moment something can change by itself: the press turning long, or the hold's cap.
+    const due = next.press !== null && !next.press.long ? next.press.at + LONG_PRESS_MS : next.held && next.press === null ? next.heldAt + HOLD_CAP_MS : undefined;
+    if (due !== undefined) holdTimer.current = setTimeout(() => applyHold(holdTick(hold.current, Date.now())), Math.max(0, due - Date.now()));
+    // A second long press moves the hold to its row.
+    if (next.held && next.heldAt !== before.heldAt) setHeldRow(pressRow.current ?? null);
+    if (next.held === was) return;
+    if (!next.held) setHeldRow(null);
+    if (next.held) {
+      followAfterHold.current = !awayUI.get();
+      return;
+    }
+    if (followAfterHold.current) listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    // awayUI is a stable shared value.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => () => clearTimeout(holdTimer.current), []);
+  const onTouchStart = useCallback((event: GestureResponderEvent) => {
+    pressRow.current = touchedRow.current;
+    touchedRow.current = undefined;
+    applyHold(holdStart(hold.current, event.nativeEvent.pageX, event.nativeEvent.pageY, Date.now()));
+  }, [applyHold]);
+  const onTouchMove = useCallback((event: GestureResponderEvent) => {
+    if (hold.current.press === null) return;
+    applyHold(holdMove(hold.current, event.nativeEvent.pageX, event.nativeEvent.pageY));
+  }, [applyHold]);
+  const onTouchEnd = useCallback(() => applyHold(holdEnd(hold.current)), [applyHold]);
   // Reopened where it was left, unless a search hit asks for a message: back from the history the
   // reader was reading, not dropped at the newest message again.
   const placeKey = `${machine.id}\n${initialSession.id}`;
@@ -1044,7 +1095,14 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   return (
     <SubagentLinksContext.Provider value={subagentLinks}>
     <FileLinksContext.Provider value={sessionFiles.value}>
-    <View style={styles.root}>
+    // Every touch in the chat (the list, the composer, the jump pill) is what a text selection's hold listens to.
+    <View
+      style={styles.root}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
       <KeyboardAvoidingView
         style={styles.root}
         // Frame-synced with the IME on the UI thread, so the composer rides the keyboard instead of jumping after it.
@@ -1056,9 +1114,12 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
       >
         <View style={styles.stage}>
         <GlassTarget ref={transcriptGlass} style={StyleSheet.absoluteFill}>
-          <TranscriptFolds onShift={shift} onMessageAction={canFork ? openMessageAction : undefined} flight={flight} live={live.current}>
+          <TranscriptFolds pin={pin} onRowTouch={onRowTouch} onMessageAction={canFork ? openMessageAction : undefined} flight={flight} live={live.current}>
           <Reanimated.FlatList
-            ref={listRef}
+            ref={(node: FlatList<Row> | null) => {
+              listRef.current = node;
+              listUI(node);
+            }}
             inverted
             data={rows}
             keyExtractor={keyOf}
@@ -1072,15 +1133,24 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               contentH.current = height;
               tryRestore(false);
             }}
+            // Android scrolls a selection "into view" as it starts; through the inverted (flipped) list it
+            // reads the selection's place mirrored and throws the list the wrong way. The list never needs it.
+            scrollsChildToFocus={false}
             contentContainerStyle={[styles.list, { paddingTop: 16 + bottomH, paddingBottom: 12 + topH }]}
             // Dimmed when the screen says why there is nothing; a history read over HTTP stays legible.
             style={failure !== null && rows.length === 0 ? styles.listDim : undefined}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             // At the bottom the inverted list keeps the newest row pinned while it streams and grows.
-            // Scrolled up, the rows in view stay put while new ones arrive below.
-            maintainVisibleContentPosition={away ? { minIndexForVisible: 0 } : undefined}
-            initialNumToRender={14}
+            // Scrolled up, or holding a text selection, the rows in view stay put while new ones arrive below.
+            maintainVisibleContentPosition={
+              heldRow !== null
+                ? { minIndexForVisible: holdAnchor(rows.findIndex((row) => row.id === heldRow), INITIAL_ROWS) }
+                : away
+                  ? { minIndexForVisible: 0 }
+                  : undefined
+            }
+            initialNumToRender={INITIAL_ROWS}
             windowSize={11}
             onScrollToIndexFailed={onScrollToIndexFailed}
           />
@@ -1245,8 +1315,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         ) : null}
 
         <Composer
-          draft={draft}
-          onChangeDraft={setDraft}
+          draftKey={draftKey}
           attachments={attachments}
           onRemoveAttachment={removeAttachment}
           onAttach={attach}
@@ -1314,6 +1383,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         onClose={() => setPicker(false)}
         onSelectModel={selectModel}
         onSelectLevel={selectLevel}
+        searchKey={draftKeys.modelSearch(machine.id, initialSession.id)}
       />
       <ConfirmSheet
         visible={confirmTake}

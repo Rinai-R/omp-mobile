@@ -8,7 +8,7 @@ import { syncSessions } from "../sync";
 import { loadSessionList, saveSessionList } from "../transcripts";
 import type { Machine, SearchResult, SessionSummary } from "../types";
 import { t } from "../i18n/index.ts";
-import { Spinner } from "./brand";
+import { RunClockScope, RunningMark, Spinner } from "./brand";
 import { CheckGlyph, PinGlyph } from "./icons";
 import { PressableScale } from "./ui";
 
@@ -219,7 +219,7 @@ export function SessionRow({
           ) : waiting ? (
             <State dot={colors.warn} label={t("session.waitingTag")} />
           ) : running ? (
-            <State dot={colors.accentV} label={t("session.working")} />
+            <RunningMark label={t("session.running")} style={styles.stateText} />
           ) : done ? (
             <State check={colors.ok} label={t("session.done")} />
           ) : null}
@@ -279,7 +279,7 @@ export function SessionGroups({
 }): ReactNode {
   const styles = useStyles(createStyles);
   return (
-    <>
+    <RunClockScope>
       {groups.map((group) => (
         <View key={group.key} style={styles.group}>
           <View style={styles.label}>
@@ -308,7 +308,7 @@ export function SessionGroups({
           </View>
         </View>
       ))}
-    </>
+    </RunClockScope>
   );
 }
 

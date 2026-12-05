@@ -404,7 +404,6 @@ export const zhCN: Record<Key, Message> = {
   "session.waiting": "等你回复",
   "session.running": "运行中",
   "session.answer": "待回复",
-  "session.working": "工作中",
   "sessions.title": "会话",
   "sessions.new": "新建",
   "sessions.newOn": "在 {name} 上新建会话",

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  Modal,
+  BackHandler,
   Pressable,
   StyleSheet,
   Text,
@@ -17,7 +17,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { Gesture, GestureDetector, GestureHandlerRootView, type PanGesture } from "react-native-gesture-handler";
+import { Gesture, GestureDetector, type PanGesture } from "react-native-gesture-handler";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, {
   Extrapolation,
@@ -38,6 +38,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Portal } from "./Portal";
 import { HEADER_HEIGHT, HIT, MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { EASE_OUT, PRESS_IN, PRESS_OUT, PRESS_SCALE, QUICK, SPRING_SHEET, SPRING_SNAP, project, rubberband } from "../motion";
 import type { Dot } from "../probe";
@@ -531,8 +532,10 @@ const SPRING_DISMISS: WithSpringConfig = { duration: 340, dampingRatio: 1, overs
 
 /** One sheet's motion state; made by `useSheet`, read by the Sheet* parts through context. */
 export interface SheetController {
-  /** True from opening until the slide-out lands: the Modal stays up meanwhile. */
+  /** True from opening until the slide-out lands: the sheet is drawn meanwhile. */
   mounted: boolean;
+  /** Leaving (from the first frame of its slide-out): it no longer takes touches, so the screen under it answers at once. */
+  closing: boolean;
   /** The parent's close, at once (Back, a close button); the sheet slides out after it. */
   close: () => void;
   /** The user let go of the sheet (the scrim): slide out, then the parent's close. Catchable until it lands. */
@@ -560,6 +563,7 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
   const reduced = useReducedMotion();
   const { height: windowHeight } = useWindowDimensions();
   const [mounted, setMounted] = useState(visible);
+  const [closing, setClosing] = useState(false);
   // Off screen until measured: the first frame must not flash the sheet in place.
   const offset = useSharedValue(windowHeight);
   const height = useSharedValue(0);
@@ -576,7 +580,7 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
     height.set(0);
     offset.set(windowHeight);
   }, [height, offset, windowHeight]);
-  // At rest below the screen: the user's dismissal tells the parent; the parent's close takes the Modal down.
+  // At rest below the screen: the user's dismissal tells the parent; the parent's close takes the sheet down.
   const landed = useCallback(() => {
     const current = state.current;
     if (!current.visible) return unmount();
@@ -585,6 +589,12 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
   }, [unmount]);
 
   const motion = useMemo(() => {
+    /** Tell React whether the sheet is leaving, from either thread (a finger's release runs on the UI thread). */
+    const settle = (leaving: boolean): void => {
+      "worklet";
+      if (globalThis._WORKLET) scheduleOnRN(setClosing, leaving);
+      else setClosing(leaving);
+    };
     const toOpen = (velocity: number, snap: boolean): void => {
       "worklet";
       if (reduced) {
@@ -593,6 +603,8 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
         return;
       }
       offset.set(withSpring(0, { ...(snap ? SPRING_SNAP : SPRING_SHEET), velocity }));
+      // A dismissal a finger started can turn back here.
+      settle(false);
     };
     const toClosed = (velocity: number): void => {
       "worklet";
@@ -600,6 +612,7 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
         "worklet";
         if (finished === true) scheduleOnRN(landed);
       };
+      settle(true);
       if (reduced) {
         fade.set(withTiming(0, FADE_REDUCED, done));
         return;
@@ -621,8 +634,9 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
   const dragging = useSharedValue(false);
   const grab = useMemo(
     () =>
+      // Past a finger's slop before it is a drag: a tap on the header's buttons, however shaky, stays a tap.
       Gesture.Pan()
-        .activeOffsetY([-6, 6])
+        .activeOffsetY([-12, 12])
         .failOffsetX([-24, 24])
         .onStart(() => {
           cancelAnimation(offset);
@@ -650,12 +664,14 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
     if (visible) {
       current.landed = false;
       setMounted(true);
+      setClosing(false);
       // Reopened mid-close: from where it is. Otherwise once it has been measured.
       if (height.get() > 0) motion.toOpen(0, false);
       else current.pending = true;
       return;
     }
     current.pending = false;
+    setClosing(true);
     if (current.landed || height.get() === 0) unmount();
     else motion.toClosed(0);
     // Only the parent's `visible` drives this; `motion` changes with reduced motion.
@@ -677,7 +693,7 @@ export function useSheet(visible: boolean, onClose: () => void): SheetController
   );
   const close = useCallback(() => state.current.onClose(), []);
   const dismiss = useCallback(() => motion.toClosed(0), [motion]);
-  return { mounted, close, dismiss, offset, height, fade, release: motion.release, grab, onLayout };
+  return { mounted, closing, close, dismiss, offset, height, fade, release: motion.release, grab, onLayout };
 }
 
 const SheetContext = createContext<SheetController | null>(null);
@@ -690,8 +706,9 @@ function useSheetContext(): SheetController {
 
 /**
  * A sheet's stage: the scrim (its opacity follows the sheet), keyboard
- * avoidance and, by default, the transparent Modal that holds it. Tapping
- * the scrim dismisses the sheet down its own path.
+ * avoidance and, by default, a place over every screen (`Portal`) with the
+ * system Back. Tapping the scrim dismisses the sheet down its own path. A
+ * closing sheet takes no touches: what is under it answers the next tap.
  */
 export function SheetHost({
   sheet,
@@ -703,7 +720,7 @@ export function SheetHost({
   sheet: SheetController;
   /** The system back inside the sheet: a step back when it has one; omitted, back closes the sheet. */
   onBack?: () => void;
-  /** Off for a sheet drawn inside its screen (it covers that screen only). */
+  /** Off for a sheet drawn inside its screen (it covers that screen only, and its screen handles Back). */
   modal?: boolean;
   backdropLabel: string;
   children: ReactNode;
@@ -722,7 +739,7 @@ export function SheetHost({
   });
   const body = (
     <SheetContext.Provider value={sheet}>
-      <Animated.View style={[styles.sheetRoot, lift]}>
+      <Animated.View pointerEvents={sheet.closing ? "none" : "box-none"} style={[styles.sheetRoot, lift]}>
         <Animated.View style={[styles.scrim, backdrop]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={sheet.dismiss} accessibilityLabel={backdropLabel} />
         </Animated.View>
@@ -731,12 +748,28 @@ export function SheetHost({
     </SheetContext.Provider>
   );
   if (!modal) return body;
+  if (!sheet.mounted) return null;
   return (
-    <Modal visible={sheet.mounted} transparent animationType="none" statusBarTranslucent onRequestClose={onBack ?? sheet.close}>
-      {/* A Modal is its own native root on Android: gestures need their own root view in it. */}
-      <GestureHandlerRootView style={styles.fill}>{body}</GestureHandlerRootView>
-    </Modal>
+    <Portal modal={!sheet.closing}>
+      <SystemBack enabled={!sheet.closing} onBack={onBack ?? sheet.close} />
+      {body}
+    </Portal>
   );
+}
+
+/** While enabled, the system Back calls `onBack` instead of leaving the screen. The latest one added answers first. */
+function SystemBack({ enabled, onBack }: { enabled: boolean; onBack: () => void }): ReactNode {
+  const latest = useRef(onBack);
+  latest.current = onBack;
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      latest.current();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [enabled]);
+  return null;
 }
 
 /** The sheet itself: measured for its travel, moved by the sheet's offset. `skirt` fills under a snap-back's overshoot. */
@@ -828,7 +861,8 @@ export function SheetScrollView({ style, children, ...rest }: ScrollViewProps): 
     <GestureDetector gesture={pan}>
       <View style={[styles.sheetScrollFrame, style]} collapsable={false}>
         <GestureDetector gesture={native}>
-          <Animated.ScrollView {...rest} ref={ref} onScroll={onScroll} scrollEventThrottle={16} bounces={false} overScrollMode="never">
+          {/* With the keyboard up (a sheet's field), the first tap on a row is a tap, not just the keyboard closing. */}
+          <Animated.ScrollView keyboardShouldPersistTaps="handled" {...rest} ref={ref} onScroll={onScroll} scrollEventThrottle={16} bounces={false} overScrollMode="never">
             {children}
           </Animated.ScrollView>
         </GestureDetector>

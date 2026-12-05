@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { draftKeys, useDraft } from "../drafts";
 import {
   ActivityIndicator,
   Pressable,
@@ -51,12 +52,12 @@ export function SessionSwitcher({ visible, machines, probes, machine, currentSes
   const { height } = useWindowDimensions();
   const sheet = useSheet(visible, onClose);
   const [tab, setTab] = useState<string | undefined>(machine?.id);
-  const [query, setQuery] = useState("");
-  // Each opening starts on the machine on screen, with an empty search.
+  // Memory only: a search typed, closed and opened again is still there.
+  const [query, setQuery] = useDraft(draftKeys.switcherSearch, false);
+  // Each opening starts on the machine on screen.
   useEffect(() => {
     if (!visible) return;
     setTab(machine?.id ?? machines[0]?.id);
-    setQuery("");
   }, [machine?.id, machines, visible]);
   const selected = machines.find((item) => item.id === tab) ?? machine ?? machines[0];
   const { sessions, loading, error } = useMachineSessions(selected, visible);
@@ -111,7 +112,7 @@ export function SessionSwitcher({ visible, machines, probes, machine, currentSes
           ) : null}
         </View>
         {machines.length > 1 ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} style={styles.tabsScroll}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.tabs} style={styles.tabsScroll}>
             {machines.map((item) => {
               const on = item.id === selected?.id;
               const dot = summaryOf(probes.get(item.id), item.lastSeen, Date.now()).dot;

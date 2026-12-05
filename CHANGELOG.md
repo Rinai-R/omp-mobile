@@ -4,6 +4,20 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Thoughts, tool stretches and a call's output open and close smoothly: the height unfolds from where it is (a second tap turns it around), the row you tapped stays under your finger, and what is below slides instead of jumping. No more blank frame on closing or empty lines before the text on opening.
+- A sheet that is closing no longer takes the next tap: what is under it answers at once. With the keyboard up, the first tap on a list row is a tap.
+- What you type is kept: the composer of each session, the new-session folder, a computer's new name and the searches survive leaving the screen, and the composer and folder survive the app being killed. Tokens and passwords are never kept.
+- Release notes in the update sheet no longer select text while you scroll.
+- Running sessions read "running" in the aurora colours, with a light that sweeps across the word (still under reduced motion).
+
+### 中文
+
+- 思考、工具调用组和单个调用的输出展开收起变得流畅：高度从当前位置展开（再点一次会原路收回），点的那一行留在手指下，下面的内容平滑移动而不是跳动。收起时不再先空出一块，展开时不再先出现空行。
+- 正在关闭的弹层不再吃掉下一次点击，下面的界面立即响应。键盘弹起时，第一次点列表项就生效。
+- 输入的内容会保留：每个会话的输入框、新建会话的目录、电脑的新名字和搜索框离开页面后都还在，输入框和目录在 App 被杀后也还在。token 和密码从不保存。
+- 更新页的更新日志上下滑动时不再误选中文字。
+- 运行中的会话显示为极光配色的「运行中」，一道光扫过文字（减弱动态效果时静止）。
+
 ## v0.9.0
 
 - Opening a long session is much faster, especially through the relay: a snapshot leaves out what only OMP reads (the provider's copy of the prompt, compaction blocks, signatures, a tool's trace), about a ninth of what it was on long sessions (4.1 MB → 0.5 MB). The phone now also keeps a copy of a session past the daemon's message cap (every long herdr or terminal session), so reopening it paints at once and fetches only what is new.

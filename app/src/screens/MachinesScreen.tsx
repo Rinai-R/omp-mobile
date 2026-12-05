@@ -107,6 +107,8 @@ function MachinesScreenImpl({
       <GlassTarget ref={page.target} style={styles.page}>
       <Reanimated.ScrollView
         {...page.props}
+        // A search typed on the Sessions tab keeps its keyboard up across a swipe here: the first tap is still a tap.
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           machines.length === 0 ? styles.emptyContent : styles.content,
           { paddingTop: top, paddingBottom: (tabbed ? TAB_BAR_HEIGHT : 0) + 24 + insets.bottom },
