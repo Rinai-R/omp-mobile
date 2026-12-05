@@ -48,6 +48,11 @@ const COMMAND_WAIT_MS = 8_000;
 const PHOTO_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 /** herdr's `terminal.put` takes at most this many bytes per file (herdr-core `put.rs` `MAX_BYTES`, 8 << 20). */
 export const MAX_PUT_BYTES = 8 << 20;
+/** How long omp gets to attach pasted photos (an 8 MB one takes about 5 s). */
+const ATTACH_WAIT_MS = 30_000;
+const ATTACH_POLL_MS = 150;
+/** What omp shows when a pasted image path did not attach (`#pasteImagePath`'s statuses): the reason the phone is shown. */
+const PASTE_FAILURE = /(Pasted path is not a supported image|Image not found at [^\n]*|Failed to read pasted image path|Image file too large: [^\n]*|Unsupported pasted image format[^\n]*)/g;
 /** What omp shows when `/model` or `/effort` changed nothing (its `showError` texts): the reason the phone is shown. */
 const COMMAND_FAILURE = /(Unknown model: [^\n]*|No API key for [^\n]*|Unknown thinking level: [^\n]*|[^\s│]+ has no adjustable thinking level\.)/g;
 const BLOCKED = "omp is waiting for an answer in the terminal; answer it first.";
@@ -169,6 +174,8 @@ export class HerdrSession extends EventEmitter {
     this.listModels = options.listModels;
     /** How long a typed `/model` or `/effort` gets to show up in the session file. */
     this.commandWaitMs = COMMAND_WAIT_MS;
+    /** How long omp gets to attach pasted photos. */
+    this.attachWaitMs = ATTACH_WAIT_MS;
     /** The models last listed, for the thinking levels of the current one. */
     this.models = undefined;
     /** Input into the terminal, one at a time: a photo's paste and its text must not interleave with another's. */
@@ -463,6 +470,8 @@ export class HerdrSession extends EventEmitter {
     }
     for (const [index, image] of images.entries()) {
       if (Buffer.byteLength(image.data, "base64") > MAX_PUT_BYTES) throw new Error(`photo ${index + 1}: herdr takes photos up to 8 MB`);
+      const problem = imageProblem(Buffer.from(image.data, "base64"), image.mimeType);
+      if (problem !== undefined) throw new Error(`photo ${index + 1}: ${problem}`);
     }
     return this.exclusive(async () => {
       const terminal = this.ensureOmp();
@@ -470,13 +479,7 @@ export class HerdrSession extends EventEmitter {
         if (images.length > 0) {
           // Pasted into a dialog, a path would answer it: photos only go to omp's composer.
           if (terminal.status?.state === "blocked") throw Object.assign(new Error(BLOCKED), { kind: "blocked" });
-          const stamp = Date.now();
-          const paths = [];
-          for (const [index, image] of images.entries()) {
-            paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
-          }
-          // One paste per photo: a single path is an image to omp even when its folder has spaces.
-          await this.herdr.paste(this.address, paths);
+          await this.pastePhotos(images);
           // Without text, Enter alone sends the photos waiting in the composer.
           if (text.trim() === "") return await this.herdr.keys(this.address, ["enter"]);
         }
@@ -486,6 +489,46 @@ export class HerdrSession extends EventEmitter {
         throw error;
       }
     });
+  }
+
+  /**
+   * Put the photos beside the terminal, paste their paths into omp's empty composer, and see them attach: one
+   * image chip each (`<icon> #n`). A photo omp did not attach leaves its path as text, with a status saying
+   * why; then the composer, holding only what was pasted here, is cleared and nothing is sent.
+   */
+  async pastePhotos(images) {
+    const before = await this.herdr.screen(this.address);
+    // Only into an empty composer: clearing it afterwards must not take anything but what was pasted here.
+    if (composerOf(before) !== "") throw new Error("omp's input box in the terminal has text in it; send or clear it there first.");
+    const shown = [...before.matchAll(PASTE_FAILURE)].map((match) => match[1].trim());
+    const stamp = Date.now();
+    const paths = [];
+    for (const [index, image] of images.entries()) {
+      paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
+    }
+    // One paste per photo: a single path is an image to omp even when its folder has spaces.
+    await this.herdr.paste(this.address, paths);
+    let failure;
+    const deadline = Date.now() + this.attachWaitMs;
+    for (;;) {
+      const screen = await this.herdr.screen(this.address);
+      const composer = composerOf(screen);
+      const reason = freshReason(shown, [...screen.matchAll(PASTE_FAILURE)].map((match) => match[1].trim()), "");
+      if (reason !== undefined) failure = reason;
+      else if (composer.includes(`omp-mobile-${stamp}-`)) failure = "omp took the photo's path as text";
+      else if ((composer.match(/#\d+/g) ?? []).length >= images.length) return;
+      else if (Date.now() > deadline) failure = "omp did not attach it in time";
+      if (failure !== undefined) break;
+      await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
+    }
+    // The composer was empty: everything in it now is this paste.
+    await this.herdr.keys(this.address, ["ctrl+u"]);
+    let cleared = false;
+    for (let look = 0; look < 7 && !cleared; look += 1) {
+      if (look > 0) await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
+      cleared = composerOf(await this.herdr.screen(this.address)) === "";
+    }
+    throw new Error(`omp could not attach the photo: ${failure.replace(/\.$/, "")}.${cleared ? "" : " Its path is still in the terminal's input box; clear it there."}`);
   }
 
   async abort() {
@@ -660,6 +703,57 @@ export class HerdrSession extends EventEmitter {
     }
     return "detached";
   }
+}
+
+/** What is typed in omp's composer, as far as its screen shows: its last line (`╰─ …`, the screen's last such line). */
+export function composerOf(screen) {
+  const line = screen.split("\n").findLast((row) => row.startsWith("╰─"));
+  return line === undefined ? "" : line.slice("╰─".length).trim();
+}
+
+const startsWith = (bytes, offset, ...values) => bytes.length >= offset + values.length && values.every((value, index) => bytes[offset + index] === value);
+const ascii = (text) => [...Buffer.from(text, "latin1")];
+
+/**
+ * The photo types a prompt carries (`promptImages` takes only these), as omp recognises each by its header
+ * (`readImageMetadata`: PNG signature, JPEG SOI, GIF87a/89a, RIFF…WEBP), and where a whole file ends (PNG's IEND,
+ * JPEG's EOI, GIF's trailer, WebP's RIFF length).
+ */
+const FORMATS = {
+  "image/png": {
+    name: "PNG",
+    header: (bytes) => startsWith(bytes, 0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    whole: (bytes) => bytes.length >= 20 && startsWith(bytes, bytes.length - 8, ...ascii("IEND")),
+  },
+  "image/jpeg": {
+    name: "JPEG",
+    header: (bytes) => startsWith(bytes, 0, 0xff, 0xd8, 0xff),
+    // Some encoders pad after the end marker: it need not be the last two bytes.
+    whole: (bytes) => bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) > 2,
+  },
+  "image/gif": {
+    name: "GIF",
+    header: (bytes) => startsWith(bytes, 0, ...ascii("GIF87a")) || startsWith(bytes, 0, ...ascii("GIF89a")),
+    whole: (bytes) => bytes[bytes.length - 1] === 0x3b,
+  },
+  "image/webp": {
+    name: "WebP",
+    header: (bytes) => startsWith(bytes, 0, ...ascii("RIFF")) && startsWith(bytes, 8, ...ascii("WEBP")),
+    whole: (bytes) => bytes.readUInt32LE(4) + 8 <= bytes.length,
+  },
+};
+
+/**
+ * Why `bytes` are not a whole image of `mimeType`, or undefined when they are. omp takes a pasted path whose header
+ * it does not recognise as text, and may fall back to the computer's clipboard image; a cut-short file fails its
+ * decode and falls back the same way. So neither is pasted.
+ * @param {Buffer} bytes
+ * @param {"image/png" | "image/jpeg" | "image/gif" | "image/webp"} mimeType
+ */
+export function imageProblem(bytes, mimeType) {
+  const format = FORMATS[mimeType];
+  if (!format.header(bytes)) return `not a ${format.name} image`;
+  return format.whole(bytes) ? undefined : `the ${format.name} image is cut short`;
 }
 
 /**

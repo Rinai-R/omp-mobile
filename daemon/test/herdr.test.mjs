@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answerPath, approvalsPath, writeJson } from "../src/approval-bridge.mjs";
 import { Herdr } from "../src/herdr.mjs";
-import { MAX_PUT_BYTES, freshReason } from "../src/herdr-session.mjs";
+import { MAX_PUT_BYTES, composerOf, freshReason, imageProblem } from "../src/herdr-session.mjs";
 import { Daemon, SessionEntry } from "../src/server.mjs";
 import { EventEmitter } from "node:events";
 
@@ -52,6 +52,8 @@ function fakeHerdr(terminals, screens = {}) {
       change(world);
       write();
     },
+    /** The screen of terminal `address` as the fake has it now (a paste or a key may have changed it). */
+    screen: (address) => JSON.parse(readFileSync(state, "utf8")).screens?.[address] ?? "",
     calls: (method) =>
       readFileSync(log, "utf8")
         .split("\n")
@@ -276,6 +278,20 @@ test("held elsewhere, or herdr turned off, still means the takeover answer", asy
   }
 });
 
+/** The smallest file that passes as a whole PNG (its signature, then an IEND chunk), as base64. */
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0, 0, 0, 0]), Buffer.from("IEND"), Buffer.from([0xae, 0x42, 0x60, 0x82])]).toString("base64");
+/** A JPEG of `bytes` bytes: start-of-image, filler, end-of-image. */
+const jpegOf = (bytes) => {
+  const data = Buffer.alloc(bytes);
+  data.set([0xff, 0xd8, 0xff], 0);
+  data.set([0xff, 0xd9], bytes - 2);
+  return data;
+};
+const JPEG = jpegOf(16).toString("base64");
+/** A GIF header and its trailer; a WebP's RIFF header whose length matches the file. */
+const GIF = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(6), Buffer.from([0x3b])]).toString("base64");
+const WEBP = Buffer.concat([Buffer.from("RIFF"), Buffer.from([8, 0, 0, 0]), Buffer.from("WEBPVP8L")]).toString("base64");
+
 test("a prompt is sent and a stop is an interrupt; never to a terminal that stopped being omp", async () => {
   const fake = fakeHerdr([omp("t1", 4242)]);
   const { daemon } = daemonHeldBy(fake, 4242);
@@ -286,7 +302,7 @@ test("a prompt is sent and a stop is an interrupt; never to a terminal that stop
     assert.deepEqual(fake.calls("terminal.send").map((call) => [call.params.terminal, call.params.text, call.params.force]), [["t1", "run the tests", undefined]]);
     await entry.rpc.abort();
     assert.deepEqual(fake.calls("terminal.interrupt").map((call) => call.params.terminal), ["t1"]);
-    await entry.rpc.prompt("look", [{ type: "image", data: "AA", mimeType: "image/png" }]);
+    await entry.rpc.prompt("look", [{ type: "image", data: PNG, mimeType: "image/png" }]);
     assert.equal(fake.calls("terminal.put").length, 1, "a photo goes beside the terminal");
 
     fake.set((world) => {
@@ -300,7 +316,6 @@ test("a prompt is sent and a stop is an interrupt; never to a terminal that stop
   }
 });
 
-const PNG = Buffer.from("not really a png, but bytes").toString("base64");
 
 test("a photo goes beside the terminal and its path is pasted into omp as no person's typing, then the text is sent", async () => {
   const fake = fakeHerdr([omp("t1", 4242, { app: "omp", state: "done" }, { cols: 120, rows: 40 })]);
@@ -312,14 +327,14 @@ test("a photo goes beside the terminal and its path is pasted into omp as no per
     assert.equal(entry.summary().capabilities.images, true);
     await entry.rpc.prompt("what is this?", [
       { type: "image", data: PNG, mimeType: "image/png" },
-      { type: "image", data: PNG, mimeType: "image/jpeg" },
+      { type: "image", data: JPEG, mimeType: "image/jpeg" },
     ]);
     const puts = fake.calls("terminal.put");
     assert.deepEqual(
       puts.map((call) => [call.params.terminal, call.params.name.replace(/\d{6,}/, "N"), call.params.data]),
       [
         ["t1", "omp-mobile-N-1.png", PNG],
-        ["t1", "omp-mobile-N-2.jpg", PNG],
+        ["t1", "omp-mobile-N-2.jpg", JPEG],
       ],
     );
     // Attached without taking the terminal over: its own size, joining passively.
@@ -335,7 +350,7 @@ test("a photo goes beside the terminal and its path is pasted into omp as no per
     assert.equal(fake.calls("terminal.send")[0].params.text, "what is this?");
 
     // A photo alone: Enter sends what waits in the composer.
-    await entry.rpc.prompt("  ", [{ type: "image", data: PNG, mimeType: "image/webp" }]);
+    await entry.rpc.prompt("  ", [{ type: "image", data: WEBP, mimeType: "image/webp" }]);
     assert.deepEqual(fake.calls("terminal.keys").map((call) => call.params.keys), [["enter"]]);
     assert.equal(fake.calls("terminal.send").length, 1, "no empty text typed");
   } finally {
@@ -380,7 +395,7 @@ test("a photo herdr cannot take in one put (over 8 MB) is refused before anythin
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
-    const sized = (bytes) => ({ type: "image", data: Buffer.alloc(bytes).toString("base64"), mimeType: "image/jpeg" });
+    const sized = (bytes) => ({ type: "image", data: jpegOf(bytes).toString("base64"), mimeType: "image/jpeg" });
     await assert.rejects(entry.rpc.prompt("big", [sized(10), sized(MAX_PUT_BYTES + 1)]), /photo 2: herdr takes photos up to 8 MB/);
     assert.equal(fake.calls("terminal.put").length + fake.calls("input").length + fake.calls("terminal.send").length, 0, "nothing half sent");
     await entry.rpc.prompt("fits", [sized(MAX_PUT_BYTES)]);
@@ -433,13 +448,134 @@ test("one prompt's photos and text go in before the next prompt's", async () => 
     await Promise.all([
       entry.rpc.prompt("first", [{ type: "image", data: PNG, mimeType: "image/png" }]),
       entry.rpc.prompt("second"),
-      entry.rpc.prompt("third", [{ type: "image", data: PNG, mimeType: "image/gif" }]),
+      entry.rpc.prompt("third", [{ type: "image", data: GIF, mimeType: "image/gif" }]),
     ]);
     const order = fake
       .calls()
       .filter((call) => call.method === "input" || call.method === "terminal.send")
       .map((call) => (call.method === "input" ? call.params.text.replace(/.*-1\.(\w+).*/s, "photo.$1") : call.params.text));
     assert.deepEqual(order, ["photo.png", "first", "second", "photo.gif", "third"]);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("bytes that are not a whole image of their type are refused before anything goes in", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)]);
+  const { daemon } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const as = (bytes, mimeType) => [{ type: "image", data: Buffer.from(bytes).toString("base64"), mimeType }];
+    await assert.rejects(entry.rpc.prompt("x", as("I-notimage", "image/png")), /photo 1: not a PNG image/);
+    // A JPEG sent as PNG: omp would find a JPEG, but the phone said PNG.
+    await assert.rejects(entry.rpc.prompt("x", as(jpegOf(16), "image/png")), /not a PNG image/);
+    await assert.rejects(entry.rpc.prompt("x", as(Buffer.from(PNG, "base64").subarray(0, 12), "image/png")), /the PNG image is cut short/);
+    await assert.rejects(entry.rpc.prompt("x", as(jpegOf(16).subarray(0, 10), "image/jpeg")), /the JPEG image is cut short/);
+    await assert.rejects(entry.rpc.prompt("x", as(Buffer.from(GIF, "base64").subarray(0, 8), "image/gif")), /the GIF image is cut short/);
+    await assert.rejects(entry.rpc.prompt("x", as(Buffer.from(WEBP, "base64").subarray(0, 14), "image/webp")), /the WebP image is cut short/);
+    for (const mimeType of ["image/jpeg", "image/gif", "image/webp"]) {
+      await assert.rejects(entry.rpc.prompt("x", as("I-notimage-at-all", mimeType)), /not a (JPEG|GIF|WebP) image/);
+    }
+    assert.equal(fake.calls("terminal.put").length + fake.calls("input").length + fake.calls("terminal.send").length, 0, "nothing reached the terminal");
+    // JPEG data padded after its end marker is still whole.
+    assert.equal(imageProblem(Buffer.concat([jpegOf(16), Buffer.alloc(4)]), "image/jpeg"), undefined);
+    // PNG's whole signature counts, not only its first bytes; a PNG of fair length must still end in IEND.
+    const png = Buffer.from(PNG, "base64");
+    assert.equal(imageProblem(Buffer.concat([png.subarray(0, 4), Buffer.from("xxxx"), png.subarray(8)]), "image/png"), "not a PNG image");
+    assert.equal(imageProblem(Buffer.concat([png, Buffer.alloc(8)]), "image/png"), "the PNG image is cut short");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a photo omp did not attach: the paste is cleared, nothing is sent, and the phone hears why", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)]);
+  const { daemon } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    // omp keeps the path as text and says why (as for a file it cannot read as an image).
+    fake.set((world) => {
+      world.pasteAs = { t1: "text" };
+    });
+    await assert.rejects(entry.rpc.prompt("what is it?", [{ type: "image", data: PNG, mimeType: "image/png" }]), /could not attach the photo: Pasted path is not a supported image\.$/);
+    assert.equal(fake.calls("terminal.send").length, 0, "no text sent");
+    assert.deepEqual(fake.calls("terminal.keys").map((call) => call.params.keys), [["ctrl+u"]], "only the paste is cleared");
+    assert.equal(composerOf(fake.screen("t1")), "");
+
+    // No status for this paste (the one on screen is older) and no chip: not attached once the wait is over.
+    fake.set((world) => {
+      world.pasteAs = { t1: "nothing" };
+      world.screens = { t1: " Pasted path is not a supported image\n╰─" };
+    });
+    entry.rpc.attachWaitMs = 300;
+    await assert.rejects(entry.rpc.prompt("again", [{ type: "image", data: PNG, mimeType: "image/png" }]), /could not attach the photo: omp did not attach it in time\.$/);
+
+    // The path shows as text, with no status at all.
+    fake.set((world) => {
+      world.screens = { t1: "╰─" };
+    });
+    entry.rpc.attachWaitMs = 30_000;
+    const late = entry.rpc.prompt("path", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    await until(() => fake.calls("input").length === 3, "the third paste");
+    const path = fake.calls("terminal.put").at(-1).params.name;
+    fake.set((world) => {
+      world.screens = { t1: `╰─ /fake/files/t1/${path}` };
+    });
+    await assert.rejects(late, /could not attach the photo: omp took the photo's path as text\.$/);
+
+    // One of two photos attached: still not the message the phone sent.
+    fake.set((world) => {
+      world.screens = { t1: "╰─" };
+    });
+    const partial = entry.rpc.prompt("two", [{ type: "image", data: PNG, mimeType: "image/png" }, { type: "image", data: PNG, mimeType: "image/png" }]);
+    await until(() => fake.calls("input").length === 4, "the fourth paste");
+    fake.set((world) => {
+      // omp's own wording over SSH, ending in a full stop of its own.
+      world.screens = { t1: " Image not found at /fake/files/t1/x.png. Over SSH this path is local to your terminal — paste the image directly to send its bytes.\n╰─ \uf03e #1" };
+    });
+    await assert.rejects(partial, /could not attach the photo: Image not found at \/fake\/files\/t1\/x\.png\. Over SSH .* to send its bytes\.$/);
+
+    // One chip for two photos and no word from omp: not attached once the wait is over, not sent as one.
+    fake.set((world) => {
+      world.screens = { t1: "╰─" };
+    });
+    entry.rpc.attachWaitMs = 300;
+    const oneOfTwo = entry.rpc.prompt("two", [{ type: "image", data: PNG, mimeType: "image/png" }, { type: "image", data: PNG, mimeType: "image/png" }]);
+    await until(() => fake.calls("input").length === 5, "the fifth paste");
+    fake.set((world) => {
+      world.screens = { t1: "╰─ \uf03e #1" };
+    });
+    await assert.rejects(oneOfTwo, /omp did not attach it in time/);
+
+    // The clear did not take: the phone is told the path is still there.
+    fake.set((world) => {
+      world.pasteAs = { t1: "text" };
+      world.screens = { t1: "╰─" };
+      world.keepOnCtrlU = true;
+    });
+    await assert.rejects(entry.rpc.prompt("stuck", [{ type: "image", data: PNG, mimeType: "image/png" }]), /still in the terminal's input box/);
+    assert.equal(fake.calls("terminal.send").length, 0, "no text sent in any of them");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a photo goes only into an empty input box: text there is left alone", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: "╰─ something typed" });
+  const { daemon } = daemonHeldBy(fake, 4242);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /input box in the terminal has text in it/);
+    assert.equal(fake.calls("terminal.put").length + fake.calls("input").length + fake.calls("terminal.keys").length + fake.calls("terminal.send").length, 0);
+    // The input box is the screen's last `╰─` line: an image preview's frame above it is not typed text.
+    fake.set((world) => {
+      world.screens = { t1: "│ preview │\n╰─ 200x200 ──╯\n status line\n╰─" };
+    });
+    await entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    assert.equal(fake.calls("terminal.send").length, 1);
   } finally {
     await daemon.close();
   }

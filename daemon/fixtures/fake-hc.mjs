@@ -7,6 +7,10 @@
  * terminal it sees in the file as an event, with a heartbeat.
  * `hello` with `framed` switches to herdr's frames: `terminal.attach` opens a
  * channel whose input is logged as `input` (its frame kind and text).
+ * The terminal's screen answers a paste and Ctrl+U as omp's composer would
+ * (`╰─ …` its last line), by `pasteAs[t]`: "image" (default: one image chip
+ * per pasted path), "text" (the paths stay as text, with omp's status), or
+ * "nothing" (no change). `keepOnCtrlU` leaves the composer as it is.
  * Never talks to a real herdr-core.
  */
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -34,6 +38,27 @@ const log = (value) => {
   if (logFile) appendFileSync(logFile, `${JSON.stringify(value)}\n`);
 };
 const find = (name) => world().terminals.find((terminal) => terminal.address === name || terminal.name === name);
+
+/**
+ * Replace the composer line (the screen's last `╰─` line) of terminal `address`, with `status` lines above it.
+ * `onlyIfShown`: leave a screen without a composer line (a dialog) alone.
+ */
+function setComposer(address, composer, status = [], onlyIfShown = false) {
+  const state = world();
+  const lines = (state.screens?.[address] ?? "").split("\n");
+  const at = lines.findLastIndex((line) => line.startsWith("╰─"));
+  if (at === -1 && onlyIfShown) return;
+  if (at !== -1) lines.splice(at, 1);
+  state.screens = { ...state.screens, [address]: [...lines.filter((line) => line !== ""), ...status, `╰─ ${composer}`].join("\n") };
+  writeFileSync(stateFile, JSON.stringify(state));
+}
+
+function pasted(address, text) {
+  const paths = [...text.matchAll(/\x1b\[200~(.*?)\x1b\[201~/gs)].map((match) => match[1]);
+  const as = world().pasteAs?.[address] ?? "image";
+  if (as === "image") setComposer(address, paths.map((_, index) => `\uf03e #${index + 1}`).join(" "));
+  if (as === "text") setComposer(address, paths.join(" "), [" Pasted path is not a supported image"]);
+}
 let seq = 0;
 let watching;
 /** Attached channels: the terminal each one is for. */
@@ -65,7 +90,10 @@ process.stdin.on("data", (chunk) => {
       // `hangPaste`: a herdr that never finishes the paste; `exitOnPaste`: a connection that dies before it does.
       if (world().exitOnPaste === true) process.exit(1);
       if (world().hangPaste !== true) frame(channel, 2, Buffer.alloc(0));
-    } else log({ method: "input", params: { terminal: channels.get(channel), kind, text: payload.toString("utf8") } });
+    } else {
+      log({ method: "input", params: { terminal: channels.get(channel), kind, text: payload.toString("utf8") } });
+      pasted(channels.get(channel), payload.toString("utf8"));
+    }
   }
 });
 
@@ -103,6 +131,8 @@ function onCall(line) {
       const terminal = find(params.terminal);
       if (terminal?.status?.state === "blocked" && params.force !== true) return fail("blocked", "it is blocked");
       if (typeof params.if === "string" && terminal?.status?.state !== params.if) return fail("status_mismatch", `it is ${terminal?.status?.state}`);
+      // omp submits the composer: what was pasted and the text go out together.
+      setComposer(terminal?.address, "", [], true);
       return ok({ turn: terminal?.turn ?? 0, status: terminal?.status?.state ?? null, started: true });
     }
     case "terminal.put":
@@ -116,6 +146,8 @@ function onCall(line) {
       return ok({ channel, terminal, resize_notifications: false, automatic_input: state.attachAutomaticInput ?? (state.features ?? FEATURES).includes("automatic_input") });
     }
     case "terminal.keys":
+      // Ctrl+U clears the composer; Enter submits it.
+      if ((params.keys?.includes("ctrl+u") && state.keepOnCtrlU !== true) || params.keys?.includes("enter")) setComposer(find(params.terminal)?.address, "", [], true);
       return ok({ turn: find(params.terminal)?.turn ?? 0, status: find(params.terminal)?.status?.state ?? null });
     case "terminal.interrupt":
       return ok({ key: "esc", outcome: "stopped" });
