@@ -18,10 +18,11 @@ import Reanimated, { useAnimatedRef, useAnimatedScrollHandler, useReducedMotion,
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import * as Attention from "../../modules/omp-attention/src";
-import { FILES_FEATURE, FORK_FEATURE, HttpError, SENT_FILES_FEATURE, SessionSocket, daemonFeatures, fetchTranscript, forkSession, knownFeatures, openSession, takeOverSession, type OpenFailure } from "../api";
+import { FILES_FEATURE, FORK_FEATURE, HttpError, PROMPT_FILES_FEATURE, SENT_FILES_FEATURE, SessionSocket, daemonFeatures, fetchTranscript, forkSession, knownFeatures, openSession, takeOverSession, type OpenFailure } from "../api";
 import { attachHead, heldOfWindow, mergeWindow, type Held, type TranscriptWindow } from "../cache";
 import { t } from "../i18n/index.ts";
-import { MAX_ATTACHMENTS, pickPhotos, type Attachment } from "../attachments";
+import { MAX_ATTACHMENTS, dropCopy, filePart, pickFiles, pickPhotos, type Attachment, type FileAttachment } from "../attachments";
+import { MAX_FILE_BYTES, cancelUpload, tooLarge, unreadableFiles, uploadFile, type UploadState } from "../uploads";
 import { queueApproval, resolveApproval } from "../approvalQueue";
 import { forgetApprovalDraft } from "../approvalDrafts";
 import type { ApprovalAnswer } from "../types";
@@ -681,15 +682,60 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const canSent = canFiles && has(SENT_FILES_FEATURE);
   const sessionFiles = useSessionFiles(machine, initialSession.id, session.cwd, canFiles, canSent, turnsEnded);
   const [filesOpen, setFilesOpen] = useState(false);
+  const canSendFiles = has(PROMPT_FILES_FEATURE);
+
+  /** Uploads in flight, by attachment id: removing the file or leaving the chat stops its upload. */
+  const uploading = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const running = uploading.current;
+    return () => {
+      for (const controller of running.values()) controller.abort();
+    };
+  }, []);
+  const setUpload = useCallback((id: string, upload: UploadState) => {
+    setAttachments((current) => current.map((item) => (item.id === id && item.kind === "file" ? { ...item, upload } : item)));
+  }, []);
+  /** Send a picked file to the computer now, so the message goes the moment it is written. */
+  const startUpload = useCallback(
+    (file: FileAttachment) => {
+      const controller = new AbortController();
+      uploading.current.set(file.id, controller);
+      const sessionId = initialSession.id;
+      void uploadFile(machineRef.current, sessionId, file, filePart(file.uri), (received) => setUpload(file.id, { phase: "uploading", received }), controller.signal)
+        .then((id) => {
+          if (controller.signal.aborted) void cancelUpload(machineRef.current, sessionId, id);
+          else setUpload(file.id, { phase: "done", id });
+        })
+        .catch((cause: unknown) => {
+          if (!controller.signal.aborted) setUpload(file.id, { phase: "failed", message: t("attachments.uploadFailed", { reason: cause instanceof Error ? cause.message : String(cause) }) });
+        })
+        .finally(() => {
+          uploading.current.delete(file.id);
+          // The computer has it (or it failed): the picker's copy in the cache is not needed again.
+          dropCopy(file.uri);
+        });
+    },
+    [initialSession.id, setUpload],
+  );
 
   const send = useCallback(() => {
     const draft = readDraft(draftKey);
     const text = draft.trim();
     if ((text === "" && attachments.length === 0) || socketRef.current === null) return;
-    const message =
-      attachments.length > 0
-        ? { type: "prompt", text, images: attachments.map((item) => ({ data: item.data, mimeType: item.mimeType })) }
-        : { type: "prompt", text };
+    const images: { data: string; mimeType: string }[] = [];
+    const files: { id: string; name: string; size: number; mimeType: string }[] = [];
+    for (const item of attachments) {
+      if (item.kind === "photo") images.push({ data: item.data, mimeType: item.mimeType });
+      // A file the computer does not have whole yet cannot go: the composer's send waits for it.
+      else if (item.upload.phase === "done") files.push({ id: item.upload.id, name: item.name, size: item.size, mimeType: item.mimeType });
+      else return;
+    }
+    const message = {
+      type: "prompt",
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files: files.map((file) => file.id) } : {}),
+    };
     if (!socketRef.current.send(message)) {
       setError(t("chat.notConnected"));
       return;
@@ -700,7 +746,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     flight.launch(text, composerInput.current, fly);
     pending.current = { text: draft, attachments };
     // Shown at once: OMP's own copy, which replaces it, can take seconds over a relay.
-    setItems((current) => [...current, localUserMessage(text, attachments.map((item) => ({ data: item.data, mimeType: item.mimeType })))]);
+    setItems((current) => [...current, localUserMessage(text, images, files.map(({ name, size, mimeType }) => ({ name, size, mimeType })))]);
     writeDraft(draftKey, "");
     setAttachments([]);
     setState((current) =>
@@ -717,7 +763,22 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   }, []);
 
   const attach = useCallback(
-    (source: "library" | "camera") => {
+    (source: "library" | "camera" | "file") => {
+      const room = MAX_ATTACHMENTS - attachments.length;
+      if (source === "file") {
+        void pickFiles(room)
+          .then(({ files: picked, unreadable }) => {
+            const refusal = [unreadableFiles(unreadable), tooLarge(picked)].filter((text) => text !== undefined).join("\n");
+            if (refusal !== "") setError(refusal);
+            const fitting = picked.filter((file) => file.size <= MAX_FILE_BYTES);
+            for (const file of picked) if (file.size > MAX_FILE_BYTES) dropCopy(file.uri);
+            if (fitting.length === 0) return;
+            setAttachments((current) => [...current, ...fitting].slice(0, MAX_ATTACHMENTS));
+            for (const file of fitting) startUpload(file);
+          })
+          .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+        return;
+      }
       if (!features.includes("prompt-images")) {
         setError(t("chat.photosNeedUpdate"));
         return;
@@ -726,17 +787,26 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         setError(t("chat.herdr.noImages"));
         return;
       }
-      void pickPhotos(source, MAX_ATTACHMENTS - attachments.length)
+      void pickPhotos(source, room)
         .then((picked) => {
           if (picked.length > 0) setAttachments((current) => [...current, ...picked].slice(0, MAX_ATTACHMENTS));
         })
         .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
     },
-    [attachments.length, features, state?.capabilities?.images],
+    [attachments.length, features, startUpload, state?.capabilities?.images],
   );
-  const removeAttachment = useCallback((id: string) => {
-    setAttachments((current) => current.filter((item) => item.id !== id));
-  }, []);
+  const removeAttachment = useCallback(
+    (id: string) => {
+      const removed = attachments.find((item) => item.id === id);
+      if (removed?.kind === "file") {
+        // Stopped mid-way, the upload removes what it sent; a whole one is removed here.
+        uploading.current.get(id)?.abort();
+        if (removed.upload.phase === "done") void cancelUpload(machineRef.current, initialSession.id, removed.upload.id);
+      }
+      setAttachments((current) => current.filter((item) => item.id !== id));
+    },
+    [attachments, initialSession.id],
+  );
 
   const answer = useCallback(
     (value: ApprovalAnswer) => {
@@ -1326,6 +1396,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           onRemoveAttachment={removeAttachment}
           onAttach={attach}
           canAttach={features.includes("prompt-images")}
+          canFiles={canSendFiles}
           streaming={streaming}
           connected={connected}
           offline={status === "offline"}

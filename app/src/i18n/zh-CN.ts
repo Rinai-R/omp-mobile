@@ -154,8 +154,10 @@ export const zhCN: Record<Key, Message> = {
   // Composer
   "composer.library": "从相册选择",
   "composer.camera": "拍照",
+  "composer.file": "文件",
   "composer.removePhoto": "移除图片",
-  "composer.attach": "添加图片",
+  "composer.removeFile": "移除 {name}",
+  "composer.attach": "添加图片或文件",
   "composer.placeholder": "给 oh-my-pi 发消息",
   "composer.placeholder.steer": "补充或调整当前回合…",
   "composer.placeholder.closed": "这个会话已关闭",
@@ -384,6 +386,11 @@ export const zhCN: Record<Key, Message> = {
   "relay.renewRefused": "服务器拒绝续期这部手机的登录，请重新配对。",
   "attachments.unreadable": "无法读取这张图片。",
   "attachments.cameraOff": "OMP Mobile 的相机权限已关闭。请在系统设置中开启后再拍照。",
+  "attachments.tooLarge": "{names} 超过 {limit}，只能发送 {limit} 以内的文件。",
+  "attachments.unreadableFile": "{names}：手机读不到文件大小，没有添加。请重新选择，或从别的应用里选。",
+  "attachments.uploading": "上传中 {progress}",
+  "attachments.uploadFailed": "上传失败：{reason}",
+  "attachments.fileA11y": "手机发送的文件：{name}，{size}",
 
   // Session lists
   "group.waiting": "需要你",

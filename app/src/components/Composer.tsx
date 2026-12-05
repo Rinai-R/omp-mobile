@@ -2,14 +2,15 @@ import { memo, useEffect, useMemo, useState, type ReactNode, type Ref, type RefO
 import { BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import Reanimated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
-import type { Attachment } from "../attachments";
+import type { Attachment, FileAttachment } from "../attachments";
+import { humanSize, progressLabel } from "../files";
 import { QUICK, QUICK_CSS, popIn, popOut } from "../motion";
 import { levelLabel } from "../ompText";
 import { t } from "../i18n/index.ts";
 import { useDraft } from "../drafts";
-import { SANS, radius, useColors, useStyles, type Palette } from "../theme";
-import { BrandMark } from "./brand";
-import { CameraGlyph, CloseGlyph, ImageGlyph, PlusGlyph, SendGlyph, StopGlyph } from "./icons";
+import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
+import { BrandMark, Spinner } from "./brand";
+import { CameraGlyph, CloseGlyph, FileGlyph, ImageGlyph, PlusGlyph, SendGlyph, StopGlyph } from "./icons";
 import { GlassPanel } from "./Glass";
 import { PressableScale } from "./ui";
 
@@ -29,6 +30,7 @@ export const Composer = memo(function Composer({
   onRemoveAttachment,
   onAttach,
   canAttach,
+  canFiles,
   streaming,
   connected,
   offline = false,
@@ -47,9 +49,11 @@ export const Composer = memo(function Composer({
   draftKey: string;
   attachments: readonly Attachment[];
   onRemoveAttachment: (id: string) => void;
-  onAttach: (source: "library" | "camera") => void;
+  onAttach: (source: "library" | "camera" | "file") => void;
   /** The computer accepts photos; when false `+` explains instead of opening the menu. */
   canAttach: boolean;
+  /** The computer accepts any file (`prompt-files`): the menu offers one. */
+  canFiles: boolean;
   streaming: boolean;
   connected: boolean;
   /** The computer has not been reached for a while: nothing can be sent until it is. */
@@ -75,7 +79,9 @@ export const Composer = memo(function Composer({
   const [draft, setDraft] = useDraft(draftKey);
   const hasContent = draft.trim() !== "" || attachments.length > 0;
   const mode: "send" | "stop" | "idle" = hasContent ? "send" : streaming ? "stop" : "idle";
-  const disabled = readOnly || !connected || mode === "idle";
+  // A file the computer does not have whole yet holds the message back.
+  const waiting = attachments.some((item) => item.kind === "file" && item.upload.phase !== "done");
+  const disabled = readOnly || !connected || mode === "idle" || (mode === "send" && waiting);
   const action = mode === "stop" ? onStop : onSend;
   const reduced = useReducedMotion();
   // The menu grows out of the `+` it hangs over and shrinks back into it.
@@ -91,7 +97,7 @@ export const Composer = memo(function Composer({
     });
     return () => subscription.remove();
   }, [menu]);
-  const pick = (source: "library" | "camera") => {
+  const pick = (source: "library" | "camera" | "file") => {
     setMenu(false);
     onAttach(source);
   };
@@ -160,6 +166,12 @@ export const Composer = memo(function Composer({
               <MenuItem icon={<ImageGlyph size={18} color={colors.fg} />} label={t("composer.library")} onPress={() => pick("library")} />
               <View style={styles.menuDivider} />
               <MenuItem icon={<CameraGlyph size={18} color={colors.fg} />} label={t("composer.camera")} onPress={() => pick("camera")} />
+              {canFiles ? (
+                <>
+                  <View style={styles.menuDivider} />
+                  <MenuItem icon={<FileGlyph size={18} color={colors.fg} />} label={t("composer.file")} onPress={() => pick("file")} />
+                </>
+              ) : null}
             </View>
           </GlassPanel>
         </Reanimated.View>
@@ -169,14 +181,14 @@ export const Composer = memo(function Composer({
           {attachments.length > 0 ? (
             <View style={styles.attachments}>
               {attachments.map((item) => (
-                <View key={item.id} style={styles.attachment}>
-                  <Image source={{ uri: item.uri }} style={styles.attachmentImage} />
+                <View key={item.id} style={item.kind === "file" ? styles.fileChip : styles.attachment}>
+                  {item.kind === "file" ? <FileChip file={item} /> : <Image source={{ uri: item.uri }} style={styles.attachmentImage} />}
                   <Pressable
                     onPress={() => onRemoveAttachment(item.id)}
                     hitSlop={8}
                     style={styles.attachmentRemove}
                     accessibilityRole="button"
-                    accessibilityLabel={t("composer.removePhoto")}
+                    accessibilityLabel={item.kind === "file" ? t("composer.removeFile", { name: item.name }) : t("composer.removePhoto")}
                   >
                     <CloseGlyph size={10} color={colors.fg} />
                   </Pressable>
@@ -283,6 +295,28 @@ function MenuItem({ icon, label, onPress }: { icon: ReactNode; label: string; on
   );
 }
 
+/** A picked file in the field: its name, then how its upload stands (size once the computer has it, why it failed). */
+function FileChip({ file }: { file: FileAttachment }): ReactNode {
+  const styles = useStyles(createStyles);
+  const colors = useColors();
+  const { upload } = file;
+  const status =
+    upload.phase === "uploading" ? t("attachments.uploading", { progress: progressLabel(upload.received, file.size) }) : upload.phase === "failed" ? upload.message : humanSize(file.size);
+  return (
+    <View style={[styles.fileBody, upload.phase === "failed" && styles.fileFailed]} accessible accessibilityLabel={`${file.name}, ${status}`}>
+      {upload.phase === "uploading" ? <Spinner size={12} color={colors.accentB} /> : <FileGlyph size={16} color={upload.phase === "failed" ? colors.err : colors.fgMuted} />}
+      <View style={styles.fileText}>
+        <Text style={styles.fileName} numberOfLines={1} ellipsizeMode="middle" maxFontSizeMultiplier={1.2}>
+          {file.name}
+        </Text>
+        <Text style={upload.phase === "failed" ? styles.fileError : styles.fileMeta} numberOfLines={upload.phase === "failed" ? 2 : 1} maxFontSizeMultiplier={1.2}>
+          {status}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 /** Context used, as a thin ring: cyan, warn above 80 %. */
 function Ring({ percent }: { percent: number }): ReactNode {
   const colors = useColors();
@@ -376,6 +410,24 @@ function createStyles(c: Palette) {
     attachments: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 3, paddingTop: 3 },
     attachment: { width: 58, height: 58 },
     attachmentImage: { width: 58, height: 58, borderRadius: 12, backgroundColor: c.inset },
+    // As tall as a photo, wide enough for a name.
+    fileChip: { width: 168, height: 58 },
+    fileBody: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 10,
+      borderRadius: 12,
+      backgroundColor: c.inset,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    fileFailed: { borderColor: c.err },
+    fileText: { flex: 1, minWidth: 0 },
+    fileName: { fontFamily: SANS, fontSize: 13, lineHeight: 17, fontWeight: "600", color: c.fg },
+    fileMeta: { fontFamily: MONO, fontSize: 10.5, lineHeight: 14, color: c.fgMuted },
+    fileError: { fontFamily: SANS, fontSize: 10.5, lineHeight: 13, color: c.err },
     attachmentRemove: {
       position: "absolute",
       top: -6,

@@ -1,5 +1,6 @@
-import type { AgentMessage, ChatItem, ImagePart, MessageItem, NoticeItem, ToolItem } from "./types";
+import type { AgentMessage, ChatItem, ImagePart, MessageItem, NoticeItem, PhoneFile, ToolItem } from "./types";
 import { t } from "./i18n/index.ts";
+import { splitPhoneFiles } from "./phoneFiles.ts";
 
 let counter = 0;
 const nextId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(counter += 1)}`;
@@ -118,13 +119,21 @@ function stopOf(message: AgentMessage): Pick<MessageItem, "stop" | "error"> {
   return reason === "error" ? { stop: reason, error } : { stop: reason };
 }
 
+/** A message's text as the chat shows it: a user message's note of the files the phone sent is cut off, as `files`. */
+function shownText(role: MessageItem["role"], content: unknown): { text: string; files?: { files: PhoneFile[] } } {
+  const whole = textOf(content);
+  if (role !== "user") return { text: whole };
+  const { text, files } = splitPhoneFiles(whole);
+  return files === undefined ? { text } : { text, files: { files } };
+}
+
 function messageToItem(message: AgentMessage, index: number): ChatItem | undefined {
   const role = roleOf(message);
   if (role === undefined) return undefined;
-  const text = textOf(message.content);
+  const { text, files } = shownText(role, message.content);
   const thinking = thinkingOf(message.content);
   const images = imagesOf(message.content);
-  const empty = text.trim() === "";
+  const empty = text.trim() === "" && files === undefined;
   const stop = stopOf(message);
   // A message that ended on an error or a stop is kept even when empty: it says how its turn ended.
   if (empty && images === undefined && stop.stop === undefined && (role !== "assistant" || thinking === undefined)) return undefined;
@@ -135,6 +144,7 @@ function messageToItem(message: AgentMessage, index: number): ChatItem | undefin
     text,
     thinking,
     images,
+    ...files,
     createdAt: typeof message.timestamp === "number" ? message.timestamp : undefined,
     ...stop,
   };
@@ -283,8 +293,17 @@ function blank(item: MessageItem): boolean {
  * echoes it back (over a relay that echo can take seconds): `local` until
  * OMP's own copy replaces it.
  */
-export function localUserMessage(text: string, images: ImagePart[] | undefined, now = Date.now()): MessageItem {
-  return { kind: "message", id: nextId("local"), role: "user", text, images: images?.length ? images : undefined, local: true, createdAt: now };
+export function localUserMessage(text: string, images: ImagePart[] | undefined, files?: PhoneFile[], now = Date.now()): MessageItem {
+  return {
+    kind: "message",
+    id: nextId("local"),
+    role: "user",
+    text,
+    images: images?.length ? images : undefined,
+    ...(files?.length ? { files } : {}),
+    local: true,
+    createdAt: now,
+  };
 }
 
 /** Drop the oldest local copy of a user message OMP has now sent back (same text). */
@@ -318,14 +337,16 @@ export function applyEvent(items: ChatItem[], event: Record<string, unknown>): C
   if (type === "message_start") {
     const message = event.message as AgentMessage | undefined;
     if (message === undefined || roleOf(message) === undefined) return items;
-    const text = textOf(message.content);
+    const role = roleOf(message) ?? "assistant";
+    const { text, files } = shownText(role, message.content);
     const item: MessageItem = {
       kind: "message",
       id: message.id ?? nextId("msg"),
-      role: roleOf(message) ?? "assistant",
+      role,
       text,
       thinking: thinkingOf(message.content),
       images: imagesOf(message.content),
+      ...files,
       streaming: true,
       open: true,
       createdAt: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
@@ -384,16 +405,18 @@ export function applyEvent(items: ChatItem[], event: Record<string, unknown>): C
     const before = previous?.kind === "message" ? previous : undefined;
     const thinking = thinkingOf(message.content) ?? before?.thinking;
     const started = before?.thinkingStartedAt;
+    const { text, files } = shownText(role, message.content);
     const final: MessageItem = {
       kind: "message",
       id: previous?.id ?? message.id ?? nextId("msg"),
       role,
-      text: textOf(message.content),
+      text,
       // What streamed stays when the final message leaves a part out.
       thinking,
       thinkingStartedAt: started,
       thinkingMs: before?.thinkingMs ?? (started !== undefined && thinking !== undefined ? Date.now() - started : undefined),
       images: imagesOf(message.content),
+      ...files,
       streaming: false,
       open: false,
       createdAt: before?.createdAt ?? (typeof message.timestamp === "number" ? message.timestamp : undefined),
@@ -402,7 +425,7 @@ export function applyEvent(items: ChatItem[], event: Record<string, unknown>): C
     };
     const keep =
       final.stop !== undefined ||
-      (!blank(final) && !(role !== "assistant" && final.text.trim() === "" && final.images === undefined));
+      (!blank(final) && !(role !== "assistant" && final.text.trim() === "" && final.images === undefined && final.files === undefined));
     if (at === -1) {
       const kept = role === "user" ? dropEchoed(items, final.text) : items;
       return keep ? [...kept, final] : kept;

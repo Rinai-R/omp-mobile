@@ -32,6 +32,7 @@ import { DEFAULT_RELAY, hostCode, runRelayCli } from "./relay-control.mjs";
 import { listSubagents, subagentDir, subagentTranscript } from "./subagents.mjs";
 import { listSessionFiles, sendSessionFile } from "./session-files.mjs";
 import { runRestartCli } from "./restart.mjs";
+import { UPLOAD_BODY_BYTES, Uploads, withFiles } from "./uploads.mjs";
 
 const { version: VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PROTOCOL = 1;
@@ -135,9 +136,12 @@ export function promptImages(value) {
  * (`since`/`last` as `/transcript`); a live session's socket sends a `subagent`
  * frame as one starts or ends; `sent-files`: the files an agent sent with
  * `send_to_phone` are served, and `GET /sessions/:id/files?source=sent` lists
- * just those, labelled `sent`.
+ * just those, labelled `sent`; `prompt-files`: a phone sends any file in parts
+ * (`POST /sessions/:id/uploads`, then `POST /sessions/:id/uploads/:upload`
+ * with `{offset, data}`), and a `prompt` frame's `files` (upload ids) saves
+ * them on this computer and tells omp where (`uploads.mjs`).
  */
-const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files"];
+const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files", "prompt-files"];
 /** Search results a phone is sent at most. */
 const SEARCH_LIMIT = 50;
 /** Who a phone continues a session on, as the terminal it leaves is told. */
@@ -632,13 +636,13 @@ function sendBlob(res, dirs, name) {
   res.end(bytes);
 }
 
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolveBody, reject) => {
     let size = 0;
     const chunks = [];
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
         reject(new Error("request body too large"));
         req.destroy();
         return;
@@ -967,6 +971,8 @@ class Daemon {
     this.takingOver = new Map();
     /** Images stashed out of snapshots, served by `/blobs` next to OMP's own store. */
     this.blobDir = options.blobDir ?? join(dirname(options.registryFile ?? DEFAULT_REGISTRY_FILE), "blobs");
+    /** Files phones sent with their messages, by session (`uploads.mjs`). */
+    this.uploads = new Uploads(options.uploadDir ?? join(dirname(options.registryFile ?? DEFAULT_REGISTRY_FILE), "uploads"));
     /** Transcripts of sessions whose omp exited, served by `/transcript` without starting one. */
     this.transcripts = new TranscriptStore(options.transcriptDir ?? join(dirname(options.registryFile ?? DEFAULT_REGISTRY_FILE), "transcripts"));
     /** Session files read for a transcript the daemon has not cached, kept while the file is unchanged. */
@@ -1144,6 +1150,22 @@ class Daemon {
         sendJson(res, 200, { results: await this.searchSessions(url.searchParams.get("q") ?? "", limit) });
         return;
       }
+      const uploads = /^\/sessions\/([^/]+)\/uploads$/.exec(url.pathname);
+      if (uploads !== null && req.method === "POST") {
+        sendJson(res, 201, this.uploads.open(decodeURIComponent(uploads[1]), await readBody(req)));
+        return;
+      }
+      const upload = /^\/sessions\/([^/]+)\/uploads\/([^/]+)$/.exec(url.pathname);
+      if (upload !== null && req.method === "POST") {
+        const body = await readBody(req, UPLOAD_BODY_BYTES);
+        sendJson(res, 200, this.uploads.append(decodeURIComponent(upload[1]), decodeURIComponent(upload[2]), body));
+        return;
+      }
+      if (upload !== null && req.method === "DELETE") {
+        this.uploads.cancel(decodeURIComponent(upload[1]), decodeURIComponent(upload[2]));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
       const fork = /^\/sessions\/([^/]+)\/fork$/.exec(url.pathname);
       if (fork !== null && req.method === "POST") {
         const body = await readBody(req);
@@ -1238,6 +1260,7 @@ class Daemon {
           }
           live?.close();
           this.transcripts.remove(id);
+          this.uploads.forget(id);
           this.forgetOwners();
           this.sessions.delete(id);
           this.registry.delete(id);
@@ -1248,8 +1271,9 @@ class Daemon {
       }
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
-      const status = typeof error?.status === "number" ? error.status : 500;
-      // A refusal the API defines (404, 409, 410) is an answer; anything else is a failure worth keeping.
+      // A malformed `%` escape in a path segment (`decodeURIComponent`) is the request's fault.
+      const status = typeof error?.status === "number" ? error.status : error instanceof URIError ? 400 : 500;
+      // A refusal the API defines (400, 404, 409, 410) is an answer; anything else is a failure worth keeping.
       if (status >= 500) this.log(error);
       sendJson(res, status, errorBody(error));
     }
@@ -1848,8 +1872,15 @@ class Daemon {
         case "prompt": {
           const images = promptImages(message.images);
           const text = typeof message.text === "string" ? message.text : "";
-          if (text.trim() === "" && images.length === 0) throw new Error("empty prompt");
-          await entry.rpc.prompt(text, images);
+          const claimed = this.uploads.claim(entry.id, message.files);
+          if (text.trim() === "" && images.length === 0 && claimed.files.length === 0) throw new Error("empty prompt");
+          try {
+            await entry.rpc.prompt(withFiles(text, claimed.files), images);
+          } catch (error) {
+            claimed.release();
+            throw error;
+          }
+          claimed.commit();
           entry.updatedAt = Date.now();
           entry.onChange?.(entry);
           ws.send(JSON.stringify({ type: "accepted", command: "prompt" }));
@@ -2039,10 +2070,11 @@ class Daemon {
     this.startTimers();
   }
 
-  /** Keepalive pings and the idle-session reaper, once the daemon listens; old stashed images go. */
+  /** Keepalive pings and the idle-session reaper, once the daemon listens; old stashed images and sent files go. */
   startTimers() {
     pruneBlobCache(this.blobDir);
     this.transcripts.prune();
+    this.uploads.prune();
     this.heartbeat = setInterval(() => this.pingClients(), this.options.heartbeatMs ?? HEARTBEAT_MS);
     this.heartbeat.unref?.();
     this.reaper = setInterval(() => this.reapIdleSessions(), this.options.reapIntervalMs ?? REAP_INTERVAL_MS);
@@ -2074,6 +2106,7 @@ class Daemon {
   /** Close live sessions no phone has looked at for `IDLE_SESSION_MS` (never mid-turn). */
   reapIdleSessions() {
     const now = Date.now();
+    this.uploads.expire();
     for (const [id, entry] of this.sessions) {
       if (entry.clients.size > 0 || entry.state?.isStreaming === true) continue;
       if (now - (entry.idleSince ?? entry.updatedAt) < (this.options.idleSessionMs ?? IDLE_SESSION_MS)) continue;
