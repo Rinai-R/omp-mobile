@@ -68,7 +68,8 @@ import {
   type ToolKind,
 } from "../rows";
 import { MONO, SANS, SCALE, radius, useColors, useStyles, type Palette } from "../theme";
-import type { ImagePart, Machine, MessageItem, NoticeItem, ToolItem } from "../types";
+import type { ImagePart, Machine, MessageItem, NoticeItem, PhoneFile, ToolItem } from "../types";
+import { humanSize } from "../files";
 import { isAgentCall } from "../subagents";
 import { SubagentLinks } from "./SubagentLinks";
 import { SentFileRow } from "./FileCards";
@@ -722,6 +723,7 @@ function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Ma
   return (
     <View style={styles.userRow}>
       <Thumbs parts={item.images} machine={machine} size={hasText ? 96 : 140} end />
+      {item.files !== undefined ? <PhoneFileCards files={item.files} /> : null}
       {flight !== undefined && bubble !== null ? (
         <Landing flight={flight} text={item.text.trim()}>
           {bubble}
@@ -730,6 +732,29 @@ function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Ma
         bubble
       )}
       {item.local === true ? <Text style={styles.sending}>{item.queued === true ? t("composer.queuedLabel") : t("chat.sending")}</Text> : null}
+    </View>
+  );
+}
+
+/** Files the user sent with a message (saved on the computer): name, size and type, above its text. */
+function PhoneFileCards({ files }: { files: readonly PhoneFile[] }): ReactNode {
+  const styles = useStyles(createStyles);
+  const colors = useColors();
+  return (
+    <View style={styles.phoneFiles}>
+      {files.map((file, index) => (
+        <View key={`${index}:${file.name}`} style={styles.phoneFile} accessible accessibilityLabel={t("attachments.fileA11y", { name: file.name, size: humanSize(file.size) })}>
+          <FileGlyph size={15} color={colors.fgMuted} />
+          <View style={styles.phoneFileText}>
+            <Text style={styles.phoneFileName} numberOfLines={1} ellipsizeMode="middle" maxFontSizeMultiplier={SCALE.body}>
+              {file.name}
+            </Text>
+            <Text style={styles.phoneFileMeta} numberOfLines={1} maxFontSizeMultiplier={SCALE.body}>
+              {humanSize(file.size)} · {file.mimeType}
+            </Text>
+          </View>
+        </View>
+      ))}
     </View>
   );
 }
@@ -1409,6 +1434,23 @@ function createStyles(c: Palette) {
     bubbleSending: { opacity: 1 - SENDING_DIM },
     sending: { fontFamily: SANS, fontSize: 11.5, lineHeight: 15, color: c.fgFaint, marginTop: -4, marginRight: 6 },
     bubble: { ...bubbleShape, maxWidth: "100%", paddingHorizontal: 14, paddingVertical: 9 },
+    phoneFiles: { alignItems: "flex-end", gap: 6, maxWidth: "100%" },
+    phoneFile: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 9,
+      minHeight: 48,
+      maxWidth: "100%",
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: radius.md,
+      backgroundColor: c.well,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    phoneFileText: { flexShrink: 1, minWidth: 0 },
+    phoneFileName: { fontFamily: SANS, fontSize: 13.5, lineHeight: 18, fontWeight: "600", color: c.fg },
+    phoneFileMeta: { fontFamily: MONO, fontSize: 11, lineHeight: 15, color: c.fgMuted },
     bubbleText: { fontFamily: SANS, fontSize: 15, lineHeight: 21, fontWeight: "400", color: c.fgOnUser },
     // The flying copy, over everything (elevation too: Android draws raised siblings, like the glass bars, above later ones).
     flightHost: { ...StyleSheet.absoluteFill, zIndex: 100, elevation: 100 },

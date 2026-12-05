@@ -152,8 +152,10 @@ export const en = {
   // Composer
   "composer.library": "Photo library",
   "composer.camera": "Take a photo",
+  "composer.file": "File",
   "composer.removePhoto": "Remove photo",
-  "composer.attach": "Attach photos",
+  "composer.removeFile": "Remove {name}",
+  "composer.attach": "Attach photos or files",
   "composer.placeholder": "Message oh-my-pi",
   "composer.placeholder.steer": "Steer the current turn…",
   "composer.placeholder.closed": "This session is closed",
@@ -382,6 +384,10 @@ export const en = {
   "relay.renewRefused": "The server refused to renew this phone's sign-in. Pair it again.",
   "attachments.unreadable": "The photo could not be read.",
   "attachments.cameraOff": "Camera access is off for OMP Mobile. Turn it on in the system settings to take a photo.",
+  "attachments.tooLarge": "{names}: larger than {limit}. Files up to {limit} can be sent.",
+  "attachments.uploading": "Uploading {progress}",
+  "attachments.uploadFailed": "Upload failed: {reason}",
+  "attachments.fileA11y": "File sent from the phone: {name}, {size}",
 
   // Session lists
   "group.waiting": "Needs you",

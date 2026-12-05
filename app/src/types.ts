@@ -130,6 +130,14 @@ export interface ImagePart {
   data: string;
 }
 
+/** A file the phone sent with a message, saved on the computer (`phoneFiles.ts`). `path` is absent until OMP's copy says where. */
+export interface PhoneFile {
+  path?: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
 export interface AgentMessage {
   id?: string;
   role?: string;
@@ -168,6 +176,8 @@ export interface MessageItem {
   thinkingMs?: number;
   /** Images the user attached, in content order. */
   images?: ImagePart[];
+  /** Files (not photos) the user sent with it, as the daemon's note lists them; not part of `text`. */
+  files?: PhoneFile[];
   streaming?: boolean;
   /** The message OMP is still emitting: updates and the final message land on it. */
   open?: boolean;

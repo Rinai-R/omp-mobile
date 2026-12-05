@@ -162,6 +162,8 @@ export const SUBAGENTS_FEATURE = "subagents";
 export const FILES_FEATURE = "files";
 /** The daemon serves what an agent sent with `send_to_phone`, and lists just those (`?source=sent`). */
 export const SENT_FILES_FEATURE = "sent-files";
+/** The daemon takes any file in parts (`/sessions/:id/uploads`) and a prompt's `files` saves them on the computer. */
+export const PROMPT_FILES_FEATURE = "prompt-files";
 
 /**
  * A session's downloadable files (`files`), newest first, with the directory the daemon resolved them in.

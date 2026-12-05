@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Send any file from the phone, not only photos: `+` → File picks a PDF, a document, a spreadsheet, a zip, code or anything else on the phone. It goes to the computer as soon as it is picked (send waits until it is there), is saved under `~/.omp-mobile/uploads/<session>/` without replacing any file, and the message tells the agent its path, size and type, so the agent reads it with its own tools; nothing is put into the model's context as is. Works in a daemon's session and a herdr terminal's alike, up to 100 MB a file; larger ones are refused on the phone before anything is sent. The chat shows the files you sent as cards with their name and size. Files not sent within an hour, files older than 30 days and a deleted session's files are removed. Needs omp-mobile updated on the computer; an older daemon offers no File item.
+
+### 中文
+
+- 手机上的任意文件都能发了，不只是图片：点 `+` → 文件，选 PDF、文档、表格、压缩包、代码或其他任何文件。选中就开始传到电脑（传完才能发送），保存在 `~/.omp-mobile/uploads/<会话>/` 下，不会覆盖已有文件；消息里会告诉 agent 文件的路径、大小和类型，由它用自己的工具读取，不会把文件原样塞进模型上下文。daemon 会话和 herdr 终端会话都支持，单个文件最大 100 MB，超过的在手机上就拦下、不会开始上传。对话里你发的文件显示为带名称和大小的卡片。一小时内没随消息发出的文件、30 天前的文件和已删除会话的文件会被清理。需要在电脑上更新 omp-mobile；旧版 daemon 不显示「文件」选项。
+
 ## v0.9.2
 
 - Files reach the chat only when the agent sends them: ask for one ("send me the report", "send me a screenshot") and the agent calls the new `send_to_phone` tool (every omp the omp-mobile plugin loads into has it, herdr terminals included). A picture shows in the chat; anything else is a card that opens the file, shares it or saves it to the phone. Writing, editing or naming a file no longer puts a card under the reply; a write step's details still offer the files it wrote. The chat header's files sheet now lists what was sent. Needs omp-mobile updated on the computer; an older daemon shows no files button.
