@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Linking, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { Linking, Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import Reanimated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getLanguage, t } from "../i18n/index.ts";
 import { notesFor, RELEASES_PAGE, type ReleaseEntry, type UpdateOffer } from "../releases";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
+import { nextSelecting, SELECT_HOLD_MS, type Selecting, type SelectionEvent } from "../selectionMode";
 import type { ApkUpdateState, UpdateStatus } from "../useApkUpdate";
+import { useCopy } from "../useCopy";
 import { BrandMark, GradientFill, Spinner } from "./brand";
-import { CheckGlyph, WarningGlyph } from "./icons";
+import { CheckGlyph, CopyGlyph, WarningGlyph } from "./icons";
 import { Markdown } from "./Markdown";
 import { ConfirmSheet, Button, SheetGrab, SheetHost, SheetScrollView, SheetSurface, sheetSurface, useSheet } from "./ui";
 
@@ -29,7 +31,21 @@ export function UpdateSheet({ sheet, installed }: { sheet: ApkUpdateState["sheet
   const status = shown.current;
   const offer = "offer" in status ? status.offer : null;
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // Selection mode: at most one release's notes are selectable (see selectionMode.ts).
+  const [selecting, setSelecting] = useState<Selecting>(null);
+  const select = useCallback((event: SelectionEvent) => setSelecting((current) => nextSelecting(current, event)), []);
+  // Closing the sheet leaves selection mode, so it opens with every note unselectable again.
+  useEffect(() => {
+    if (!sheet.visible) select({ kind: "close" });
+  }, [sheet.visible, select]);
+  // When the finger went down in the list: a tap there is told apart from a long press that selects words.
+  const listPressedAt = useRef(0);
+  const listPressIn = useCallback(() => { listPressedAt.current = Date.now(); }, []);
   const openReleases = useCallback(() => void Linking.openURL(RELEASES_PAGE).catch(() => undefined), []);
+  // The selected note's text, copied from the fixed footer: that button stays in view while the list scrolls.
+  const selectedNotes = offer?.versions.find((entry) => entry.version === selecting);
+  const copyText = selectedNotes === undefined ? "" : notesFor(selectedNotes.notes, getLanguage());
+  const [copied, copy] = useCopy(copyText);
 
   return (
     <>
@@ -40,13 +56,28 @@ export function UpdateSheet({ sheet, installed }: { sheet: ApkUpdateState["sheet
             <Header status={status} installed={installed} />
           </SheetGrab>
           {offer !== null ? (
-            <SheetScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody} showsVerticalScrollIndicator={false}>
-              {offer.versions.map((entry, index) => (
-                <Entry key={entry.version} entry={entry} latest={index === 0} last={index === offer.versions.length - 1} />
-              ))}
-              <Text style={styles.allReleases} onPress={openReleases} accessibilityRole="link">
-                {t("settings.updates.allReleases")}
-              </Text>
+            <SheetScrollView
+              style={styles.scroll}
+              contentContainerStyle={styles.scrollBody}
+              showsVerticalScrollIndicator={false}
+              onScrollBeginDrag={() => select({ kind: "scroll" })}
+            >
+              {/* A press in the list that no note takes (spacing, the link): a short one ends the selection; a long one selects words in it. */}
+              <Pressable onPressIn={listPressIn} onPress={() => select({ kind: "tap", heldMs: Date.now() - listPressedAt.current })}>
+                {offer.versions.map((entry, index) => (
+                  <Entry
+                    key={entry.version}
+                    entry={entry}
+                    latest={index === 0}
+                    last={index === offer.versions.length - 1}
+                    selecting={selecting === entry.version}
+                    select={select}
+                  />
+                ))}
+                <Text style={styles.allReleases} onPress={openReleases} accessibilityRole="link">
+                  {t("settings.updates.allReleases")}
+                </Text>
+              </Pressable>
             </SheetScrollView>
           ) : null}
           <Footer
@@ -55,6 +86,7 @@ export function UpdateSheet({ sheet, installed }: { sheet: ApkUpdateState["sheet
             onClose={sheet.onClose}
             onReleases={openReleases}
             onAskCancel={() => setConfirmCancel(true)}
+            copyAll={selectedNotes === undefined ? undefined : { copied, onCopy: copy }}
           />
         </SheetSurface>
       </SheetHost>
@@ -125,10 +157,60 @@ function Header({ status, installed }: { status: UpdateStatus; installed: string
   );
 }
 
-/** One release on the timeline: a node on the rail, its version and date, then its notes. */
-function Entry({ entry, latest, last }: { entry: ReleaseEntry; latest: boolean; last: boolean }): ReactNode {
+/**
+ * One release on the timeline: a node on the rail, its version and date, then its notes. A still
+ * long press on the notes selects them (`selecting`): the text becomes selectable and a copy-all
+ * button appears; otherwise the notes are read, not selected, so a drag always scrolls.
+ */
+function Entry({
+  entry,
+  latest,
+  last,
+  selecting,
+  select,
+}: {
+  entry: ReleaseEntry;
+  latest: boolean;
+  last: boolean;
+  selecting: boolean;
+  select: (event: SelectionEvent) => void;
+}): ReactNode {
   const styles = useStyles(createStyles);
   const notes = notesFor(entry.notes, getLanguage());
+  // The press lifts: its length decides it (a scroll never lifts; the scroll view takes it first).
+  const pressedAt = useRef(0);
+  const onPressIn = useCallback(() => { pressedAt.current = Date.now(); }, []);
+  const onPress = useCallback(
+    () => select({ kind: "press", version: entry.version, heldMs: Date.now() - pressedAt.current }),
+    [entry.version, select],
+  );
+  const onLongPressAction = useCallback(
+    () => select({ kind: "press", version: entry.version, heldMs: SELECT_HOLD_MS }),
+    [entry.version, select],
+  );
+  let body: ReactNode;
+  if (notes === "") {
+    body = <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text>;
+  } else if (selecting) {
+    body = (
+      <View style={styles.selecting}>
+        <Text style={styles.selectHint}>{t("settings.updates.selectingHint")}</Text>
+        <Markdown text={notes} />
+      </View>
+    );
+  } else {
+    body = (
+      <Pressable
+        onPressIn={onPressIn}
+        onPress={onPress}
+        accessibilityHint={t("settings.updates.selectHint")}
+        accessibilityActions={[{ name: "longpress", label: t("settings.updates.selectHint") }]}
+        onAccessibilityAction={onLongPressAction}
+      >
+        <Markdown text={notes} selectable={false} />
+      </Pressable>
+    );
+  }
   return (
     <View style={styles.entry}>
       <View style={styles.rail}>
@@ -148,7 +230,7 @@ function Entry({ entry, latest, last }: { entry: ReleaseEntry; latest: boolean; 
           <View style={styles.flex} />
           {entry.publishedAt > 0 ? <Text style={styles.date}>{dateOf(entry.publishedAt)}</Text> : null}
         </View>
-        {notes === "" ? <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text> : <Markdown text={notes} selectable={false} />}
+        {body}
       </View>
     </View>
   );
@@ -161,12 +243,15 @@ function Footer({
   onClose,
   onReleases,
   onAskCancel,
+  copyAll,
 }: {
   status: UpdateStatus;
   onPrimary: () => void;
   onClose: () => void;
   onReleases: () => void;
   onAskCancel: () => void;
+  /** Set while a release's notes are selected: copies them, from here so the button stays in view. */
+  copyAll?: { copied: boolean; onCopy: () => void };
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
@@ -178,6 +263,18 @@ function Footer({
           {note.tone === "ok" ? <CheckGlyph size={14} color={colors.ok} /> : <WarningGlyph size={14} color={note.tone === "warn" ? colors.warn : colors.fgFaint} />}
           <Text style={note.tone === "ok" ? styles.noteOk : note.tone === "warn" ? styles.noteWarn : styles.noteText}>{note.text}</Text>
         </View>
+      ) : null}
+      {copyAll !== undefined ? (
+        <Pressable
+          onPress={copyAll.onCopy}
+          hitSlop={8}
+          style={({ pressed }) => [styles.copyAll, pressed && styles.pressed]}
+          accessibilityRole="button"
+          accessibilityLabel={t("settings.updates.copyAll")}
+        >
+          {copyAll.copied ? <CheckGlyph size={15} color={colors.ok} /> : <CopyGlyph size={15} color={colors.fgMuted} />}
+          <Text style={copyAll.copied ? styles.copyAllDone : styles.copyAllText}>{copyAll.copied ? t("turn.copied") : t("settings.updates.copyAll")}</Text>
+        </Pressable>
       ) : null}
       {status.kind === "downloading" ? (
         <Progress percent={status.percent} />
@@ -302,6 +399,12 @@ function createStyles(c: Palette) {
     version: { fontFamily: SANS, fontSize: 30, lineHeight: 36, fontWeight: "600", letterSpacing: -0.9, color: c.fg, fontVariant: ["tabular-nums"] },
     title: { fontFamily: SANS, fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.4, color: c.fg, marginTop: 2 },
     detail: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.fgFaint, marginTop: 2 },
+    selecting: { borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: c.accentB, backgroundColor: c.well, padding: 12 },
+    selectHint: { ...label, fontSize: 9.5, lineHeight: 13, letterSpacing: 1.2, color: c.accentB, marginBottom: 8 },
+    copyAll: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 40, borderRadius: radius.lg, backgroundColor: c.well },
+    copyAllText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
+    copyAllDone: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.ok },
+    pressed: { backgroundColor: c.hover },
 
     scroll: { flexShrink: 1, marginTop: 10 },
     scrollBody: { paddingTop: 12, paddingBottom: 6 },
