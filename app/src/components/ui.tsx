@@ -750,7 +750,7 @@ export function SheetHost({
   if (!modal) return body;
   if (!sheet.mounted) return null;
   return (
-    <Portal>
+    <Portal modal={!sheet.closing}>
       <SystemBack enabled={!sheet.closing} onBack={onBack ?? sheet.close} />
       {body}
     </Portal>
