@@ -4,6 +4,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.2
+
 - Files reach the chat only when the agent sends them: ask for one ("send me the report", "send me a screenshot") and the agent calls the new `send_to_phone` tool (every omp the omp-mobile plugin loads into has it, herdr terminals included). A picture shows in the chat; anything else is a card that opens the file, shares it or saves it to the phone. Writing, editing or naming a file no longer puts a card under the reply; a write step's details still offer the files it wrote. The chat header's files sheet now lists what was sent. Needs omp-mobile updated on the computer; an older daemon shows no files button.
 - Pictures in a chat open in a full-screen viewer: pinch or double-tap to zoom, drag a zoomed picture, swipe between the chat's pictures, drag down to close. Save a picture to the phone (Pictures/OMP), share it or copy it.
 - A session in a herdr terminal takes photos: they land beside the terminal and go into omp's own composer, as a pasted screenshot does, then your text is sent with them. A photo omp cannot attach is reported on the phone and nothing is sent. Needs herdr-core 0.1.23 or later.
