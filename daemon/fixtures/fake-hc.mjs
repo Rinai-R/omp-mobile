@@ -10,7 +10,8 @@
  * The terminal's screen answers a paste and Ctrl+U as omp's composer would
  * (`╰─ …` its last line), by `pasteAs[t]`: "image" (default: one image chip
  * per pasted path), "text" (the paths stay as text, with omp's status), or
- * "nothing" (no change). `keepOnCtrlU` leaves the composer as it is.
+ * "nothing" (no change). `keepOnCtrlU` leaves the composer as it is; `ctrlUShows`
+ * is what Ctrl+U leaves on it (omp's prediction coming back).
  * Never talks to a real herdr-core.
  */
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -147,7 +148,9 @@ function onCall(line) {
     }
     case "terminal.keys":
       // Ctrl+U clears the composer; Enter submits it.
-      if ((params.keys?.includes("ctrl+u") && state.keepOnCtrlU !== true) || params.keys?.includes("enter")) setComposer(find(params.terminal)?.address, "", [], true);
+      // `ctrlUShows`: what omp puts back on the emptied line (its prediction).
+      if (params.keys?.includes("ctrl+u") && state.keepOnCtrlU !== true) setComposer(find(params.terminal)?.address, state.ctrlUShows ?? "", [], true);
+      if (params.keys?.includes("enter")) setComposer(find(params.terminal)?.address, "", [], true);
       return ok({ turn: find(params.terminal)?.turn ?? 0, status: find(params.terminal)?.status?.state ?? null });
     case "terminal.interrupt":
       return ok({ key: "esc", outcome: "stopped" });

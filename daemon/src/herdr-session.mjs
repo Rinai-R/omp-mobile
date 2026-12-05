@@ -492,16 +492,18 @@ export class HerdrSession extends EventEmitter {
   }
 
   /**
-   * Put the photos beside the terminal, paste their paths into omp's empty composer, and see them attach: one
-   * image chip each (`<icon> #n`). A photo omp did not attach leaves its path as text, with a status saying
-   * why; then the composer, holding only what was pasted here, is cleared and nothing is sent.
+   * Put the photos beside the terminal, paste their paths into omp's composer, and see them attach: one image
+   * chip each (`<icon> #n`). A photo omp did not attach leaves its path as text, with a status saying why; then
+   * the composer is cleared and nothing is sent. Nobody types in the terminal while the phone drives it (owner's
+   * decision), so the composer holds only omp's own prediction or hint, which the paste replaces.
    */
   async pastePhotos(images) {
     const before = await this.herdr.screen(this.address);
-    // Only into an empty composer: clearing it afterwards must not take anything but what was pasted here.
-    if (composerOf(before) !== "") throw new Error("omp's input box in the terminal has text in it; send or clear it there first.");
+    // The line as it was: a prediction may hold `#n` of its own, so chips count only once the line changed.
+    const composerBefore = composerOf(before);
     const shown = [...before.matchAll(PASTE_FAILURE)].map((match) => match[1].trim());
     const stamp = Date.now();
+    const ours = (composer) => composer.includes(`omp-mobile-${stamp}-`);
     const paths = [];
     for (const [index, image] of images.entries()) {
       paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
@@ -515,18 +517,19 @@ export class HerdrSession extends EventEmitter {
       const composer = composerOf(screen);
       const reason = freshReason(shown, [...screen.matchAll(PASTE_FAILURE)].map((match) => match[1].trim()), "");
       if (reason !== undefined) failure = reason;
-      else if (composer.includes(`omp-mobile-${stamp}-`)) failure = "omp took the photo's path as text";
-      else if ((composer.match(/#\d+/g) ?? []).length >= images.length) return;
+      else if (ours(composer)) failure = "omp took the photo's path as text";
+      else if (composer !== composerBefore && chipsIn(composer) >= images.length) return;
       else if (Date.now() > deadline) failure = "omp did not attach it in time";
       if (failure !== undefined) break;
       await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
     }
-    // The composer was empty: everything in it now is this paste.
     await this.herdr.keys(this.address, ["ctrl+u"]);
+    // Cleared: no path of this paste and no chip it added (omp may show its prediction or hint again).
     let cleared = false;
     for (let look = 0; look < 7 && !cleared; look += 1) {
       if (look > 0) await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
-      cleared = composerOf(await this.herdr.screen(this.address)) === "";
+      const composer = composerOf(await this.herdr.screen(this.address));
+      cleared = !ours(composer) && chipsIn(composer) <= chipsIn(composerBefore);
     }
     throw new Error(`omp could not attach the photo: ${failure.replace(/\.$/, "")}.${cleared ? "" : " Its path is still in the terminal's input box; clear it there."}`);
   }
@@ -710,6 +713,9 @@ export function composerOf(screen) {
   const line = screen.split("\n").findLast((row) => row.startsWith("╰─"));
   return line === undefined ? "" : line.slice("╰─".length).trim();
 }
+
+/** The attachment chips (`<icon> #n`) on a composer line. */
+const chipsIn = (composer) => (composer.match(/#\d+/g) ?? []).length;
 
 const startsWith = (bytes, offset, ...values) => bytes.length >= offset + values.length && values.every((value, index) => bytes[offset + index] === value);
 const ascii = (text) => [...Buffer.from(text, "latin1")];

@@ -562,20 +562,54 @@ test("a photo omp did not attach: the paste is cleared, nothing is sent, and the
   }
 });
 
-test("a photo goes only into an empty input box: text there is left alone", async () => {
-  const fake = fakeHerdr([omp("t1", 4242)], { t1: "╰─ something typed" });
+test("omp's prediction or hint on the input line does not stop a photo, and does not pass for its chip", async () => {
+  const prediction = "╰─ D: 上下？";
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: prediction });
   const { daemon } = daemonHeldBy(fake, 4242);
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
-    await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /input box in the terminal has text in it/);
-    assert.equal(fake.calls("terminal.put").length + fake.calls("input").length + fake.calls("terminal.keys").length + fake.calls("terminal.send").length, 0);
-    // The input box is the screen's last `╰─` line: an image preview's frame above it is not typed text.
+    // After a turn: omp shows its predicted next prompt on the input line; the paste replaces it.
+    await entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    assert.deepEqual(fake.calls("terminal.send").map((call) => call.params.text), ["see"]);
+    // Just started: a hint on the right of the same line.
+    fake.set((world) => {
+      world.screens = { t1: "╰─                                              \uf0636 \uf0312 to change thinking effort" };
+    });
+    await entry.rpc.prompt("again", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    assert.equal(fake.calls("terminal.send").length, 2);
+    // The input line is the screen's last `╰─` line: an image preview's frame above it is not it.
     fake.set((world) => {
       world.screens = { t1: "│ preview │\n╰─ 200x200 ──╯\n status line\n╰─" };
     });
-    await entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]);
-    assert.equal(fake.calls("terminal.send").length, 1);
+    await entry.rpc.prompt("third", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    assert.equal(fake.calls("terminal.send").length, 3);
+
+    // A prediction with `#n` in it, still there because omp has not taken the paste: not a chip.
+    fake.set((world) => {
+      world.pasteAs = { t1: "nothing" };
+      world.screens = { t1: "╰─ D: fix #12 and #13" };
+    });
+    entry.rpc.attachWaitMs = 300;
+    await assert.rejects(entry.rpc.prompt("two", [{ type: "image", data: PNG, mimeType: "image/png" }, { type: "image", data: PNG, mimeType: "image/png" }]), /did not attach it in time/);
+    assert.equal(fake.calls("terminal.send").length, 3, "not sent");
+
+    // A failure after a prediction: cleared, even if omp shows its prediction again.
+    fake.set((world) => {
+      world.pasteAs = { t1: "text" };
+      world.screens = { t1: "╰─ D: fix #12" };
+      world.ctrlUShows = "D: fix #12";
+    });
+    await assert.rejects(entry.rpc.prompt("bad", [{ type: "image", data: PNG, mimeType: "image/png" }]), /could not attach the photo: Pasted path is not a supported image\.$/);
+    assert.equal(fake.calls("terminal.send").length, 3, "not sent");
+
+    // Ctrl+U that leaves a chip this paste added behind: the phone is told to clear it there.
+    fake.set((world) => {
+      world.screens = { t1: "╰─ D: fix it" };
+      world.ctrlUShows = "\uf03e #1";
+    });
+    await assert.rejects(entry.rpc.prompt("bad", [{ type: "image", data: PNG, mimeType: "image/png" }]), /clear it there\.$/);
+    assert.equal(fake.calls("terminal.send").length, 3, "not sent");
   } finally {
     await daemon.close();
   }
