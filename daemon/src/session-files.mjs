@@ -1,12 +1,14 @@
 /**
- * Files a session wrote or named, for the phone to download
+ * Files a session wrote, named or sent, for the phone to download
  * (`GET /sessions/:id/files`, `GET /sessions/:id/file?path=`).
  *
- * A session may hand over a file it wrote with its own write/edit tool calls
- * (wherever it lies), or one an assistant reply names that lies under the
- * session's directory. Nothing else on the computer is reachable: the request
- * names an absolute path that must be one of those, is checked again after
- * resolving symbolic links, and is refused when it looks like a secret.
+ * A session may hand over a file its agent sent with `send_to_phone` (the omp
+ * extension's tool, see `sendableFile`), a file it wrote with its own
+ * write/edit tool calls (wherever either lies), or one an assistant reply
+ * names that lies under the session's directory. Nothing else on the computer
+ * is reachable: the request names an absolute path that must be one of those,
+ * is checked again after resolving symbolic links, and is refused when it
+ * looks like a secret.
  */
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,6 +22,12 @@ const LIST_LIMIT = 200;
 
 /** Tools whose calls write the file at their `path` (or name it in an `input` patch). */
 const WRITE_TOOLS = new Set(["write", "edit", "multi_edit", "apply_patch"]);
+
+/** The tool an agent sends a file to the phone with; its result's `details.sentFile` says which (see `sendableFile`). */
+export const SEND_TOOL = "send_to_phone";
+
+/** Which source wins when one path is several: a send, then a write, then a mention. */
+const RANK = { mentioned: 0, written: 1, sent: 2 };
 
 /**
  * File names never served, whoever wrote them: environment files, keys and
@@ -160,30 +168,41 @@ function callTargets(name, args) {
   return targets;
 }
 
+/** The canonical path a `send_to_phone` result recorded, if it is one. */
+function sentPath(details) {
+  const path = details !== null && typeof details === "object" ? details.sentFile?.path : undefined;
+  return typeof path === "string" && isAbsolute(path) && !path.includes("\0") && normalize(path) === path ? path : undefined;
+}
+
 /**
  * Every file a session may hand over, oldest first by when it was last
- * written or named: path -> `written` (a write/edit call that succeeded) or
- * `mentioned` (named by a reply, under `cwd`). Nothing here touches the disk.
+ * sent, written or named: path -> `sent` (a `send_to_phone` call that
+ * succeeded), `written` (a write/edit call that succeeded) or `mentioned`
+ * (named by a reply, under `cwd`). Nothing here touches the disk.
  * @param {readonly any[]} messages
  * @param {string} cwd
- * @returns {Map<string, "written" | "mentioned">}
+ * @returns {Map<string, "sent" | "written" | "mentioned">}
  */
 export function sessionFileCandidates(messages, cwd) {
   const root = resolve(cwd);
-  /** @type {Map<string, "written" | "mentioned">} */
+  /** @type {Map<string, "sent" | "written" | "mentioned">} */
   const files = new Map();
   /** Write calls waiting for their result: id -> paths. */
   const pending = new Map();
+  /** Send calls waiting for their result. */
+  const sends = new Set();
   const note = (path, source) => {
     const before = files.get(path);
     files.delete(path);
-    files.set(path, before === "written" ? "written" : source);
+    files.set(path, before !== undefined && RANK[before] > RANK[source] ? before : source);
   };
   for (const message of messages) {
     if (message === null || typeof message !== "object") continue;
     if (message.role === "assistant" && Array.isArray(message.content)) {
       for (const part of message.content) {
-        if (part?.type === "toolCall" && WRITE_TOOLS.has(part.name) && typeof part.id === "string") {
+        if (part?.type === "toolCall" && part.name === SEND_TOOL && typeof part.id === "string") {
+          sends.add(part.id);
+        } else if (part?.type === "toolCall" && WRITE_TOOLS.has(part.name) && typeof part.id === "string") {
           const paths = callTargets(part.name, part.arguments).map((raw) => expand(raw, root)).filter((path) => path !== undefined);
           if (paths.length > 0) pending.set(part.id, paths);
         } else if (part?.type === "text" && typeof part.text === "string") {
@@ -191,6 +210,11 @@ export function sessionFileCandidates(messages, cwd) {
         }
       }
     } else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
+      if (sends.delete(message.toolCallId)) {
+        const path = message.isError === true ? undefined : sentPath(message.details);
+        if (path !== undefined) note(path, "sent");
+        continue;
+      }
       const paths = pending.get(message.toolCallId);
       pending.delete(message.toolCallId);
       if (paths !== undefined && message.isError !== true) for (const path of paths) note(path, "written");
@@ -235,7 +259,9 @@ function userLinkOnTheWay(path) {
  * it is held to the session's directory, inside it once links are resolved and
  * with no other hard link. A named file is always held to it; a written one
  * (which may lie anywhere) only when a user's link on its way may have moved
- * it since. Answers its `stat` and whether it is held, or throws the refusal.
+ * it since. A sent one was recorded by its canonical path: it is served only
+ * while it still resolves to itself, so no link made since redirects it.
+ * Answers its `stat` and whether it is held, or throws the refusal.
  */
 function inspect(path, source, cwd) {
   const secret = () => refusal(403, "sensitive", "this file may hold secrets and is not served");
@@ -250,6 +276,7 @@ function inspect(path, source, cwd) {
   } catch {
     throw refusal(404, "gone", "the file no longer exists");
   }
+  if (source === "sent" && real !== path) throw refusal(404, "gone", "the file is no longer where it was sent from");
   if (link.isSymbolicLink()) throw refusal(403, "outside_cwd", "the file is a symbolic link");
   if (isSensitive(real)) throw secret();
   if (!info.isFile()) throw refusal(400, "not_file", "not a regular file");
@@ -263,19 +290,55 @@ function inspect(path, source, cwd) {
 }
 
 /**
- * What `GET /sessions/:id/files` answers: the files a session may hand over,
- * newest first. A written file that is gone stays, `exists: false`; a named
- * one that is not a servable file, and every refused one, is left out.
+ * Check a file an agent asks to send to the phone (`send_to_phone`): `raw` as
+ * it named it, relative to `cwd`, under `~/` or absolute. Refused like a
+ * download: a secret by its name as asked or as it resolves, not a regular
+ * file, larger than a direct download may be. Answers what the tool's result
+ * records (`details.sentFile`): the canonical path, its name and size.
+ * @param {unknown} raw
+ * @param {string} cwd
+ * @returns {{path: string, name: string, size: number}}
  */
-export function listSessionFiles(messages, cwd) {
+export function sendableFile(raw, cwd) {
+  const path = typeof raw === "string" ? expand(raw, resolve(cwd)) : undefined;
+  if (path === undefined) throw refusal(400, "bad_path", "give the path of the file to send");
+  const secret = () => refusal(403, "sensitive", `${raw} may hold secrets: it is not sent to the phone`);
+  if (isSensitive(path)) throw secret();
+  let real;
+  let info;
+  try {
+    real = realpathSync.native(path);
+    info = statSync(real);
+  } catch {
+    throw refusal(404, "gone", `no such file: ${path}`);
+  }
+  if (isSensitive(real)) throw secret();
+  if (!info.isFile()) throw refusal(400, "not_file", `${path} is not a regular file: send a file, or an archive of a folder`);
+  if (info.size > MAX_DIRECT_FILE_BYTES) {
+    throw refusal(413, "too_large", `${path} is too large to send (${info.size} bytes; at most ${MAX_DIRECT_FILE_BYTES})`, { limit: MAX_DIRECT_FILE_BYTES, size: info.size });
+  }
+  return { path: real, name: basename(real), size: info.size };
+}
+
+/**
+ * What `GET /sessions/:id/files` answers: the files a session may hand over,
+ * newest first. A sent or written file that is gone stays, `exists: false`; a
+ * named one that is not a servable file, and every refused one, is left out.
+ * `sentOnly` (`?source=sent`, a phone that knows `sent-files`): only what the
+ * agent sent, as `sent`. Otherwise all of them, a sent one as `written`: an
+ * older phone knows only `written` and `mentioned` and cannot label another.
+ */
+export function listSessionFiles(messages, cwd, sentOnly = false) {
   const files = [];
   for (const [path, source] of [...sessionFileCandidates(messages, cwd)].reverse()) {
     if (files.length >= LIST_LIMIT) break;
+    if (sentOnly && source !== "sent") continue;
+    const shown = sentOnly || source !== "sent" ? source : "written";
     try {
       const { info } = inspect(path, source, cwd);
-      files.push({ path, name: basename(path), source, exists: true, size: info.size, mtime: Math.round(info.mtimeMs) });
+      files.push({ path, name: basename(path), source: shown, exists: true, size: info.size, mtime: Math.round(info.mtimeMs) });
     } catch (error) {
-      if (source === "written" && error?.detail?.code === "gone") files.push({ path, name: basename(path), source, exists: false });
+      if (source !== "mentioned" && error?.detail?.code === "gone") files.push({ path, name: basename(path), source: shown, exists: false });
     }
   }
   return { cwd: resolve(cwd), files };
@@ -300,7 +363,7 @@ export function sendSessionFile(res, messages, cwd, requested, relayed) {
     throw refusal(400, "bad_path", "path must be an absolute path without . or .. segments");
   }
   const source = sessionFileCandidates(messages, cwd).get(requested);
-  if (source === undefined) throw refusal(403, "not_session_file", "this session did not write or name that file");
+  if (source === undefined) throw refusal(403, "not_session_file", "this session did not write, name or send that file");
   const limit = relayed ? MAX_RELAY_FILE_BYTES : MAX_DIRECT_FILE_BYTES;
   const { info: checked, held } = inspect(requested, source, cwd);
   const tooLarge = (size) => refusal(413, "too_large", relayed ? "the file is too large for the relay" : "the file is too large", { limit, size, relay: relayed });

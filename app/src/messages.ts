@@ -184,7 +184,10 @@ export function snapshotItems(messages: AgentMessage[], offset = 0): ChatItem[] 
       const tool = id === undefined ? undefined : tools.get(id);
       const images = resultImages(message);
       if (tool !== undefined) {
-        tool.result = { content: message.content };
+        // What a sent file's card reads (`sentFileOf`); a stored result's other details stay with OMP.
+        const details = message.details;
+        const sentFile = details !== null && typeof details === "object" && "sentFile" in details ? details.sentFile : undefined;
+        tool.result = sentFile === undefined ? { content: message.content } : { content: message.content, details: { sentFile } };
         tool.isError = message.isError === true;
         tool.status = tool.isError ? "error" : "done";
         tool.images = images;

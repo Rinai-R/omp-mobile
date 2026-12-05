@@ -76,7 +76,7 @@ const MAX_LIVE_MESSAGES = 5_000;
  * (an edit's old and new text, a read's display copy) repeats what the
  * result already says, and was a fifth of a long session's snapshot.
  */
-const PHONE_DETAILS = ["diff", "totalLines", "wallTimeMs", "mediaPath"];
+const PHONE_DETAILS = ["diff", "totalLines", "wallTimeMs", "mediaPath", "sentFile"];
 /** The message roles the app draws; any other (a compaction summary, an extension's custom entry) only holds a place. */
 const PHONE_ROLES = new Set(["user", "assistant", "system", "toolResult", "tool"]);
 /**
@@ -133,9 +133,11 @@ export function promptImages(value) {
  * `subagents`: `GET /sessions/:id/subagents` lists the subagents a session
  * delegated to and `GET /sessions/:id/subagents/:agent` reads one's transcript
  * (`since`/`last` as `/transcript`); a live session's socket sends a `subagent`
- * frame as one starts or ends.
+ * frame as one starts or ends; `sent-files`: the files an agent sent with
+ * `send_to_phone` are served, and `GET /sessions/:id/files?source=sent` lists
+ * just those, labelled `sent`.
  */
-const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files"];
+const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files"];
 /** Search results a phone is sent at most. */
 const SEARCH_LIMIT = 50;
 /** Who a phone continues a session on, as the terminal it leaves is told. */
@@ -1198,7 +1200,7 @@ class Daemon {
       const files = /^\/sessions\/([^/]+)\/files$/.exec(url.pathname);
       if (files !== null && req.method === "GET") {
         const { cwd, messages } = await this.sessionMessages(decodeURIComponent(files[1]));
-        sendJson(res, 200, listSessionFiles(messages, cwd));
+        sendJson(res, 200, listSessionFiles(messages, cwd, url.searchParams.get("source") === "sent"));
         return;
       }
       const file = /^\/sessions\/([^/]+)\/file$/.exec(url.pathname);

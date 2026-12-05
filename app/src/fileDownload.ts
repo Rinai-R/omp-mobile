@@ -1,14 +1,16 @@
 /**
- * Downloading a session's file to the phone and handing it to the share sheet.
- * Over the tailnet the file streams to the cache with the token; through a
- * relay it arrives whole as base64 and is written there. Every card for one
- * file (under a reply, in a step's sheet, in the files sheet) shows the same
- * download: its state lives here, keyed by machine, session and path.
+ * Downloading a session's file to the phone, then sharing it, opening it in
+ * the app the phone uses for its type, or saving a copy to the phone's own
+ * storage. Over the tailnet the file streams to the cache with the token;
+ * through a relay it arrives whole as base64 and is written there. Every card
+ * for one file (in the chat, in a step's sheet, in the files sheet, the image
+ * viewer) shows the same download: its state lives here, keyed by machine,
+ * session and path.
  */
 import * as FileSystem from "expo-file-system/legacy";
-import { useCallback, useSyncExternalStore } from "react";
-import { shareFile } from "../modules/omp-share/src";
-import { downloadError, downloadErrorMessage, downloadTarget, mimeType, progressLabel } from "./files";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { NoAppError, StorageDeniedError, openFile, saveToPhone, shareFile } from "../modules/omp-share/src";
+import { downloadError, downloadErrorMessage, downloadTarget, isImageFile, mimeType, progressLabel } from "./files";
 import { t } from "./i18n/index.ts";
 import { relayDownload } from "./link";
 import type { Machine } from "./types";
@@ -16,9 +18,10 @@ import type { Machine } from "./types";
 export type DownloadState =
   | { phase: "idle" }
   | { phase: "downloading"; received: number; total: number | undefined }
-  /** `uri`: a copy already on the phone, when only the share sheet failed. */
+  /** `uri`: a copy already on the phone, when only what came after the download failed. */
   | { phase: "failed"; message: string; uri?: string }
-  | { phase: "done"; uri: string };
+  /** `note`: what the last action did with the copy ("Saved to Download/OMP"). */
+  | { phase: "done"; uri: string; note?: string };
 
 const IDLE: DownloadState = { phase: "idle" };
 
@@ -66,63 +69,68 @@ export async function downloadSessionFile(
 
 const states = new Map<string, DownloadState>();
 const listeners = new Map<string, Set<() => void>>();
-/** Downloads in flight, set before the first await so a second tap does not start another. */
-const running = new Set<string>();
+/** Downloads in flight, set before the first await: a second tap, or the viewer and the chat at once, wait for the same one. */
+const running = new Map<string, Promise<string | undefined>>();
 
 function setState(key: string, state: DownloadState): void {
   states.set(key, state);
   for (const listener of listeners.get(key) ?? []) listener();
 }
 
-async function share(key: string, uri: string, name: string): Promise<void> {
-  try {
-    await shareFile(uri, mimeType(name), t("files.shareTitle", { name }));
-    setState(key, { phase: "done", uri });
-  } catch {
-    setState(key, { phase: "failed", message: t("files.error.share"), uri });
-  }
-}
-
-/** A tap on a file: share the copy on the phone, else download it (once at a time) and then share it. */
-async function openFile(key: string, machine: Machine, sessionId: string, path: string, name: string, size: number | undefined): Promise<void> {
-  if (running.has(key)) return;
-  running.add(key);
-  try {
+/** Where a file is on the phone: the copy already there, else downloaded now (once at a time); undefined when it could not be (the state says why). */
+function fetchCopy(key: string, machine: Machine, sessionId: string, path: string, size: number | undefined): Promise<string | undefined> {
+  const inFlight = running.get(key);
+  if (inFlight !== undefined) return inFlight;
+  const task = (async () => {
     const current = states.get(key) ?? IDLE;
     const copy = current.phase === "done" || current.phase === "failed" ? current.uri : undefined;
-    if (copy !== undefined && (await FileSystem.getInfoAsync(copy).catch(() => ({ exists: false }))).exists) {
-      await share(key, copy, name);
-      return;
-    }
+    if (copy !== undefined && (await FileSystem.getInfoAsync(copy).catch(() => ({ exists: false }))).exists) return copy;
     setState(key, { phase: "downloading", received: 0, total: size });
     let shown = "";
-    let uri: string;
     try {
-      uri = await downloadSessionFile(machine, sessionId, path, size, (received, total) => {
+      const uri = await downloadSessionFile(machine, sessionId, path, size, (received, total) => {
         // Only when the label changes: progress callbacks come far more often than the card can say anything new.
         const label = progressLabel(received, total);
         if (label === shown) return;
         shown = label;
         setState(key, { phase: "downloading", received, total });
       });
+      setState(key, { phase: "done", uri });
+      return uri;
     } catch (error) {
       setState(key, { phase: "failed", message: downloadErrorMessage(error) });
-      return;
+      return undefined;
     }
-    await share(key, uri, name);
-  } finally {
-    running.delete(key);
-  }
+  })().finally(() => running.delete(key));
+  running.set(key, task);
+  return task;
 }
 
-/** One file's download as every card for it shows it, and what a tap on it does. */
-export function useFileDownload(
-  machine: Machine,
-  sessionId: string,
-  path: string,
-  name: string,
-  size: number | undefined,
-): { state: DownloadState; open: () => void } {
+/** Copy a file on the phone into its shared storage: an image to Pictures/OMP, anything else to Download/OMP. Answers what to tell the user. */
+export async function saveCopy(uri: string, name: string): Promise<string> {
+  const image = isImageFile(name);
+  await saveToPhone(uri, mimeType(name), name, image);
+  return t(image ? "files.savedImage" : "files.savedFile");
+}
+
+/** Why saving failed, in the app's language: the chat's cards and the image viewer say it alike. */
+export function saveFailure(error: unknown): string {
+  return error instanceof StorageDeniedError ? t("files.error.storageDenied") : t("files.error.save");
+}
+
+/** What one file offers: its download, and what can be done with it (each downloads it first when it is not on the phone yet). */
+export interface FileActions {
+  state: DownloadState;
+  /** The download alone (an inline image's preview): the local URI, or undefined when it failed. */
+  fetch: () => Promise<string | undefined>;
+  share: () => void;
+  /** Open it in the app the phone uses for its type. */
+  view: () => void;
+  save: () => void;
+}
+
+/** One file's download as every card for it shows it, and what its buttons do. */
+export function useFileDownload(machine: Machine, sessionId: string, path: string, name: string, size: number | undefined): FileActions {
   const key = `${machine.id}\n${sessionId}\n${path}`;
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -140,6 +148,39 @@ export function useFileDownload(
     [key],
   );
   const state = useSyncExternalStore(subscribe, () => states.get(key) ?? IDLE);
-  const open = useCallback(() => void openFile(key, machine, sessionId, path, name, size), [key, machine, sessionId, path, name, size]);
-  return { state, open };
+  const actions = useMemo(() => {
+    /** Download if needed, then `act` on the copy: its answer is the card's note; a throw is the card's error, read by `failure`. */
+    const run = (act: (uri: string) => Promise<string | undefined>, failure: (error: unknown) => string) =>
+      void (async () => {
+        const uri = await fetchCopy(key, machine, sessionId, path, size);
+        if (uri === undefined) return;
+        try {
+          const note = await act(uri);
+          setState(key, note === undefined ? { phase: "done", uri } : { phase: "done", uri, note });
+        } catch (error) {
+          setState(key, { phase: "failed", message: failure(error), uri });
+        }
+      })();
+    return {
+      fetch: () => fetchCopy(key, machine, sessionId, path, size),
+      share: () =>
+        run(
+          async (uri) => {
+            await shareFile(uri, mimeType(name), t("files.shareTitle", { name }));
+            return undefined;
+          },
+          () => t("files.error.share"),
+        ),
+      view: () =>
+        run(
+          async (uri) => {
+            await openFile(uri, mimeType(name));
+            return undefined;
+          },
+          (error) => (error instanceof NoAppError ? t("files.error.noApp") : t("files.error.open")),
+        ),
+      save: () => run((uri) => saveCopy(uri, name), saveFailure),
+    };
+  }, [key, machine, sessionId, path, name, size]);
+  return { state, ...actions };
 }

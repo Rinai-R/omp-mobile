@@ -71,7 +71,11 @@ test("the list counts only for the omp process and session it names; an approval
 /** The plugin loaded into a fake OMP; `emit` runs its handlers, `tick` its timers. */
 function loadPlugin() {
   const handlers = new Map();
+  // Enough of OMP's zod builder for the tool the plugin registers; the tool itself is tested in send-to-phone.test.mjs.
+  const schema = { describe: () => schema, optional: () => schema };
   ompMobile({
+    zod: { object: () => schema, string: () => schema },
+    registerTool: () => undefined,
     on: (type, handler) => handlers.set(type, [...(handlers.get(type) ?? []), handler]),
     registerCommand: () => undefined,
   });

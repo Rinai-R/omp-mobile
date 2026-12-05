@@ -1,20 +1,31 @@
 /**
- * Files a session wrote or named, as the chat offers them for download: which
- * paths a tool call wrote, which a reply mentions, and how a download that the
- * daemon refused reads. The daemon applies the same rules
- * (`daemon/src/session-files.mjs`); the phone only shows a mentioned file the
- * daemon listed as present, so a stray word never becomes a card.
+ * Files a session hands to the phone: the one its agent sent with
+ * `send_to_phone` (the chat shows each where its call is), the files a write
+ * or edit call wrote (offered in that step's sheet), and how a download that
+ * the daemon refused reads. The daemon applies the same rules
+ * (`daemon/src/session-files.mjs`).
  *
  * Nothing here needs React Native, so node:test loads it.
  */
 import { t, type Key } from "./i18n/index.ts";
 import type { SessionFile, ToolItem } from "./types";
 
-/** What one reply's strip offers: an absolute path, and what the daemon's list says of it (undefined: not listed, or not yet fetched). */
+/** A step's file card: an absolute path, and what the daemon's list says of it (undefined: not listed, or not yet fetched). */
 export interface FileRef {
   path: string;
   name: string;
   entry?: SessionFile;
+}
+
+/** The omp-mobile extension's tool that sends a file to the phone. */
+export const SEND_TOOL = "send_to_phone";
+
+/** What a `send_to_phone` result records (`details.sentFile`): the file's canonical path on the computer, and how to show it. */
+export interface SentFile {
+  path: string;
+  name: string;
+  size?: number;
+  caption?: string;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -24,6 +35,27 @@ function record(value: unknown): Record<string, unknown> | undefined {
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
+
+/** The file a finished `send_to_phone` call sent; undefined while it runs, when it was refused, or for any other call. */
+export function sentFileOf(tool: ToolItem): SentFile | undefined {
+  if (tool.name !== SEND_TOOL || tool.status !== "done") return undefined;
+  const sent = record(record(record(tool.result)?.details)?.sentFile);
+  const path = str(sent?.path);
+  if (path === undefined || !path.startsWith("/") || normalizePath(path) !== path) return undefined;
+  const size = typeof sent?.size === "number" && Number.isFinite(sent.size) && sent.size >= 0 ? sent.size : undefined;
+  const caption = str(sent?.caption);
+  return { path, name: str(sent?.name) ?? fileName(path), ...(size === undefined ? {} : { size }), ...(caption === undefined ? {} : { caption }) };
+}
+
+/** Pictures the app draws itself (the platform's image decoder): previewed in the chat and opened in the viewer. */
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+
+export function isImageFile(name: string): boolean {
+  return IMAGE_EXTENSION.test(name);
+}
+
+/** A sent picture up to this size downloads as the chat shows it; a larger one waits for a tap. The relay's own cap. */
+export const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
 
 /** The tools that write files: their target is `path` (or `file_path`), or what an `input` patch names. */
 const WRITERS: Record<string, true> = { write: true, edit: true, multi_edit: true, apply_patch: true };
@@ -86,75 +118,15 @@ export function resolvePath(path: string, cwd: string): string | undefined {
   return normalizePath(`${cwd}/${path}`);
 }
 
-/** Whether `path` lies inside the directory `cwd` (not the directory itself). */
-export function isUnder(path: string, cwd: string): boolean {
-  const base = normalizePath(cwd);
-  if (base === "/") return path.startsWith("/") && path !== "/";
-  return path.startsWith(`${base}/`);
-}
-
-/** A run of path characters in prose. */
-const TOKEN = /[\p{L}\p{N}_@+%=.~/-]+/gu;
-const EXTENSION = /\.[A-Za-z0-9]{1,8}$/;
-const LETTER = /\p{L}/u;
-
-/** A token that may name a file: a letter, and a slash or an extension. */
-function qualifies(token: string): boolean {
-  return LETTER.test(token) && (token.includes("/") || EXTENSION.test(token));
-}
-
-/** Everything up to and including a run's last non-ASCII character. */
-const NON_ASCII_LEAD = /^.*[^\x00-\x7f]/su;
-
-/**
- * The words of `text` that may name files, in order: runs of path characters
- * without trailing dots, except URLs (`//…`) and
- * directories (a trailing `/`). A run that starts in non-ASCII prose
- * (`已写入report.md`) also offers what follows its last non-ASCII character.
- */
-export function mentionTokens(text: string): string[] {
-  const tokens: string[] = [];
-  for (const match of text.matchAll(TOKEN)) {
-    const token = match[0].replace(/\.+$/, "");
-    if (token === "" || token.startsWith("//") || token.endsWith("/")) continue;
-    if (qualifies(token)) tokens.push(token);
-    if (!/^[^\x00-\x7f]/u.test(token)) continue;
-    const suffix = token.replace(NON_ASCII_LEAD, "");
-    if (suffix !== "" && !suffix.startsWith(".") && qualifies(suffix)) tokens.push(suffix);
-  }
-  return tokens;
-}
-
-/** The files `text` names inside `cwd`, as absolute paths, each once, in order. */
-export function mentionedPaths(text: string, cwd: string): string[] {
-  if (!cwd.startsWith("/")) return [];
-  const paths: string[] = [];
-  for (const token of mentionTokens(text)) {
-    const path = resolvePath(token, cwd);
-    if (path !== undefined && isUnder(path, cwd) && !paths.includes(path)) paths.push(path);
-  }
-  return paths;
-}
-
-/**
- * What a turn's strip offers: the files its calls wrote, always (the list
- * says whether one is gone), then those its reply names that the daemon
- * listed as present. Before the list arrives (`list` null), the writes only.
- */
-export function replyFiles(written: readonly string[], text: string, cwd: string, list: readonly SessionFile[] | null): FileRef[] {
+/** A step's written files, each once, as absolute paths with what the daemon's list says of them (`list` null: not fetched yet). */
+export function writtenFiles(written: readonly string[], cwd: string, list: readonly SessionFile[] | null): FileRef[] {
   const listed = new Map((list ?? []).map((entry) => [entry.path, entry]));
   const refs: FileRef[] = [];
-  const add = (path: string) => {
-    if (refs.some((ref) => ref.path === path)) return;
-    const entry = listed.get(path);
-    refs.push(entry === undefined ? { path, name: fileName(path) } : { path, name: entry.name, entry });
-  };
   for (const raw of written) {
     const path = resolvePath(raw, cwd);
-    if (path !== undefined) add(path);
-  }
-  if (list !== null) {
-    for (const path of mentionedPaths(text, cwd)) if (listed.get(path)?.exists === true) add(path);
+    if (path === undefined || refs.some((ref) => ref.path === path)) continue;
+    const entry = listed.get(path);
+    refs.push(entry === undefined ? { path, name: fileName(path) } : { path, name: entry.name, entry });
   }
   return refs;
 }

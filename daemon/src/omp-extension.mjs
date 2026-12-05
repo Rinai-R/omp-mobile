@@ -22,6 +22,12 @@
  * so a herdr session's approvals reach the phone as native approvals. OMP
  * before 19.4.3 has no way to take an extension's answer: there, nothing is
  * listed and the phone keeps answering the terminal dialog with keys.
+ *
+ * In every omp, the daemon's sessions and a herdr terminal's alike, it gives
+ * the agent `send_to_phone`: a file the user asked for is checked
+ * (`sendableFile`) and recorded in the tool's result, which the session file
+ * keeps; the daemon serves the files those results name, and the app shows
+ * each where its call is in the chat. Nothing else a session touches shows there.
  */
 import { spawn } from "node:child_process";
 import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
@@ -34,6 +40,7 @@ import { requestPath, shellWord } from "./takeover.mjs";
 import { answerForChoice, approvalsPath, isApprovalId, readAnswer, removeAnswer, writeJson } from "./approval-bridge.mjs";
 import { alive, readState, tokenOf } from "./state.mjs";
 import { DEFAULT_RELAY, grouped, hostCode, loginFailure, pairingOutcome, relayCall, waitForPhone } from "./relay-control.mjs";
+import { SEND_TOOL, sendableFile } from "./session-files.mjs";
 
 const HOME = join(homedir(), ".omp-mobile");
 const LOG_FILE = join(HOME, "daemon.log");
@@ -58,6 +65,26 @@ const SUBCOMMANDS = [
   { value: "stop", label: "stop", description: "Stop the background daemon" },
   { value: "hide", label: "hide", description: "Hide the pairing code" },
 ];
+
+/** What the agent reads about `send_to_phone`: when to call it, and when not. */
+export const SEND_DESCRIPTION = [
+  "Send a file from this computer to the user's phone (OMP Mobile): it appears in this chat on the phone as an image or a file card the user can open, save or share.",
+  "Call it only when the user asks for a file, a screenshot or a result to be sent, shown or given to them (\"send me the report\", \"把截图发我\").",
+  "Do not send every file you create or edit, and do not send one the user did not ask for: writing a file never needs this tool.",
+  "One call per file; send a folder as an archive. Secrets (.env files, keys, credential stores) are refused.",
+].join(" ");
+
+/** `1.5 MB`, for the tool's answer. */
+function sizeLabel(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${value} B` : `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
 
 /**
  * The relay this computer is signed in to, read from the server credentials
@@ -224,6 +251,29 @@ export function takeoverRequest(sessionFile, sessionId, pid = process.pid, now =
 }
 
 export default function ompMobile(pi) {
+  const z = pi.zod;
+  pi.registerTool({
+    name: SEND_TOOL,
+    label: "Send to phone",
+    description: SEND_DESCRIPTION,
+    parameters: z.object({
+      path: z.string().describe("The file to send: absolute, ~/…, or relative to the working directory"),
+      caption: z.string().describe("A short line shown with the file on the phone").optional(),
+    }),
+    // A top-level tool, never a bash command: the daemon finds what was sent by this call's name.
+    loadMode: "essential",
+    // It reads one file and hands it to the user's own phone; the checks refuse secrets.
+    approval: "read",
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const file = sendableFile(params.path, ctx.cwd);
+      const caption = typeof params.caption === "string" && params.caption.trim() !== "" ? params.caption.trim() : undefined;
+      return {
+        content: [{ type: "text", text: `Sent ${file.name} (${sizeLabel(file.size)}) to OMP Mobile: it shows in this chat on the phone.` }],
+        details: { sentFile: caption === undefined ? file : { ...file, caption } },
+      };
+    },
+  });
+
   /** The takeover watch for the session this omp has open. */
   let watching;
   let leaving = false;

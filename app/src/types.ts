@@ -314,8 +314,8 @@ export interface SessionFile {
   /** Absolute, on the computer. */
   path: string;
   name: string;
-  /** `written`: a write or edit call of the session's own; `mentioned`: named in a reply, under the session's directory. */
-  source: "written" | "mentioned";
+  /** `sent`: the agent sent it with `send_to_phone`; `written`: a write or edit call of the session's own; `mentioned`: named in a reply, under the session's directory. */
+  source: "sent" | "written" | "mentioned";
   exists: boolean;
   size?: number;
   /** Last modified (epoch ms). */
