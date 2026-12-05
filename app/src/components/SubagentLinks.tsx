@@ -1,3 +1,4 @@
+import { bridgeContext } from "./Portal";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SUBAGENTS_FEATURE, knownFeatures, listSubagents } from "../api";
@@ -22,6 +23,8 @@ export interface SubagentLinksValue {
 }
 
 export const SubagentLinksContext = createContext<SubagentLinksValue | null>(null);
+// Sheets draw above every screen: the chat's links reach into them.
+bridgeContext(SubagentLinksContext);
 
 /**
  * The session's subagents, fetched once something delegated (`hasAgentCalls`)

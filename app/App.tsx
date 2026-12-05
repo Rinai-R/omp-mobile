@@ -27,6 +27,8 @@ import { ScreenStack, type Layer } from "./src/components/ScreenStack";
 import { SessionSwitcher } from "./src/components/SessionSwitcher";
 import { TAB_ORDER, TabBar, type Tab } from "./src/components/TabBar";
 import { TabPager, type TabPagerHandle } from "./src/components/TabPager";
+import { clearDrafts, draftKeys, loadDrafts } from "./src/drafts";
+import { PortalProvider } from "./src/components/Portal";
 import { MotionScope } from "./src/components/brand";
 import { UpdateSheet } from "./src/components/UpdateSheet";
 import { HomeScreen } from "./src/screens/HomeScreen";
@@ -157,7 +159,7 @@ export default function App(): ReactNode {
   /** Sessions waiting for an answer on the computer on screen, for the Sessions tab's badge. */
   const [waiting, setWaiting] = useState(0);
   useEffect(() => {
-    void Promise.all([loadMachines(), loadSettings()]).then(([stored, storedSettings]) => {
+    void Promise.all([loadMachines(), loadSettings(), loadDrafts()]).then(([stored, storedSettings]) => {
       machinesRef.current = stored;
       setMachines(stored);
       setSettings(storedSettings);
@@ -420,6 +422,7 @@ export default function App(): ReactNode {
     (machine: Machine) => {
       persist(machinesRef.current.filter((item) => item.id !== machine.id));
       dropMachine(machine.id);
+      for (const prefix of draftKeys.machine(machine.id)) clearDrafts(prefix);
       // Through a relay the pairing itself ends too: the computer stops listing this phone.
       if (machine.relay !== undefined) void forgetRelay(machine.relay, machinesRef.current).catch(() => undefined);
       setProbes((current) => {
@@ -678,6 +681,7 @@ export default function App(): ReactNode {
     <GestureHandlerRootView style={{ flex: 1 }}>
     <KeyboardProvider>
     <SafeAreaProvider>
+    <PortalProvider>
       {/* A language change renders the tree again in place (App reads it; the memoized rows subscribe themselves), so
           nothing remounts: no blank page, scroll and state kept. A font size change remounts: layout caches hold the old size. */}
       <Fragment key={fontScale}>
@@ -722,6 +726,7 @@ export default function App(): ReactNode {
         ) : null}
         <UpdateSheet sheet={apkUpdate.sheet} installed={appConfig.expo.version} />
       </Fragment>
+    </PortalProvider>
     </SafeAreaProvider>
     </KeyboardProvider>
     </GestureHandlerRootView>

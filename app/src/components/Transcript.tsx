@@ -14,6 +14,7 @@ import {
 } from "react";
 import {
   Animated,
+  FlatList,
   Linking,
   Image,
   Modal,
@@ -28,15 +29,22 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Reanimated, {
+  Extrapolation,
   ReduceMotion,
+  interpolate,
+  scrollTo,
+  useAnimatedReaction,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
   withTiming,
+  type AnimatedRef,
   type SharedValue,
   type WithTimingConfig,
 } from "react-native-reanimated";
+import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { EASE_OUT, QUICK } from "../motion";
+import { foldClipped, foldInitial, foldLanded, foldMounted, foldTo, pinOffset, type FoldPhase } from "../fold";
 import { haptic } from "../haptics";
 import type { Frame, SendFlight, Shown } from "../sendFlight";
 import { editDiff } from "../diff";
@@ -118,14 +126,16 @@ const FoldContext = createContext<Folds>({ folded: new Set(), toggle: () => unde
 
 /**
  * The list is inverted: it keeps each row's distance from the newest message,
- * so a row that opens grows upward and its own header slides off the top.
- * `onShift` moves the list by the height a row gained on a tap, which keeps
- * the tapped header where the finger left it, as in a list that grows down.
+ * so a row that opens grows upward and its own header slides off the top. A
+ * row opened or closed by a tap moves the list by what it gained, every frame
+ * on the UI thread, so the tapped header stays under the finger.
  */
-const ShiftContext = createContext<(delta: number) => void>(() => undefined);
-
-/** Marks the row around a control: its next change of height came from a tap. */
-const ArmContext = createContext<() => void>(() => undefined);
+export interface ListPin {
+  list: AnimatedRef<FlatList<Row>>;
+  /** The list's offset from its newest end, kept by its scroll handler. */
+  offset: SharedValue<number>;
+}
+const PinContext = createContext<ListPin | undefined>(undefined);
 
 /**
  * What a long press on a message opens (fork from it, copy it); undefined
@@ -144,23 +154,19 @@ const FlightContext = createContext<SendFlight | undefined>(undefined);
  */
 const LiveContext = createContext<{ live: boolean; turns: Map<string, "watched" | "played"> }>({ live: false, turns: new Map() });
 
-function useArm(): () => void {
-  return useContext(ArmContext);
-}
-
 /**
- * Holds which turns are folded, for the rows under it; `onShift` keeps a
- * tapped row in place; `onMessageAction` opens a message's actions.
+ * Holds which turns are folded, for the rows under it; `pin` keeps a tapped
+ * row in place as it opens; `onMessageAction` opens a message's actions.
  */
 export function TranscriptFolds({
   children,
-  onShift,
+  pin,
   onMessageAction,
   flight,
   live = false,
 }: {
   children: ReactNode;
-  onShift?: (delta: number) => void;
+  pin?: ListPin;
   onMessageAction?: (item: MessageItem) => void;
   flight?: SendFlight;
   live?: boolean;
@@ -177,9 +183,8 @@ export function TranscriptFolds({
     });
   }, []);
   const value = useMemo(() => ({ folded, toggle }), [folded, toggle]);
-  const shift = useCallback((delta: number) => onShift?.(delta), [onShift]);
   return (
-    <ShiftContext.Provider value={shift}>
+    <PinContext.Provider value={pin}>
       <MessageActionContext.Provider value={onMessageAction}>
         <FlightContext.Provider value={flight}>
           <LiveContext.Provider value={liveValue}>
@@ -187,7 +192,7 @@ export function TranscriptFolds({
           </LiveContext.Provider>
         </FlightContext.Provider>
       </MessageActionContext.Provider>
-    </ShiftContext.Provider>
+    </PinContext.Provider>
   );
 }
 
@@ -302,34 +307,14 @@ const RISE = 8;
 function Enter({ animate, gap, children }: { animate: boolean; gap: number; children: ReactNode }): ReactNode {
   const value = useEnter(220, !animate);
   const reduced = useReducedMotion();
-  const shift = useContext(ShiftContext);
-  const height = useRef<number | undefined>(undefined);
-  const armed = useRef(false);
-  const arm = useCallback(() => {
-    armed.current = true;
-  }, []);
-  const onLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const next = event.nativeEvent.layout.height;
-      const before = height.current;
-      height.current = next;
-      if (armed.current && before !== undefined && next !== before) {
-        armed.current = false;
-        shift(next - before);
-      }
-    },
-    [shift],
-  );
   const entrance = useAnimatedStyle(() => {
     const v = value.get();
     return { opacity: v, transform: [{ translateY: reduced ? 0 : (1 - v) * RISE }] };
   }, [reduced]);
   return (
-    <ArmContext.Provider value={arm}>
-    <Reanimated.View onLayout={onLayout} style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]}>
+    <Reanimated.View style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]}>
       {children}
     </Reanimated.View>
-    </ArmContext.Provider>
   );
 }
 
@@ -342,23 +327,151 @@ function useOpenProgress(open: boolean): SharedValue<number> {
   return value;
 }
 
-/** False only during the first render: what is open as a row mounts shows at once, what opens on a tap fades in. */
-function useMounted(): boolean {
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-  }, []);
-  return mounted.current;
-}
+const fold = StyleSheet.create({
+  clip: { overflow: "hidden" },
+  // Pinned to the clip's top: while it moves the body is taken out of flow at full size, so the height it unfolds to is known.
+  body: { top: 0, left: 0, right: 0 },
+});
+
+/** Opening and closing a row's body: quick to answer the tap, a little quicker to leave. */
+const UNFOLD: WithTimingConfig = { duration: 220, easing: EASE_OUT, reduceMotion: ReduceMotion.System };
+const FOLD: WithTimingConfig = { duration: 180, easing: EASE_OUT, reduceMotion: ReduceMotion.System };
 
 /**
- * What a row opens onto. It fades in when opened by a tap; its height is not
- * animated (that would lay the list out every frame), the fade carries the change.
+ * What a row opens onto (`fold.ts` has its phases). Open as the row mounts,
+ * it is simply there. Opened or closed afterwards, its height unfolds on the
+ * UI thread from where it is (a second tap turns it around): the body is laid
+ * out at full size under a clip that starts at no height, and it stays in the
+ * tree until the clip has folded it away, so no frame shows it whole and
+ * empty, or gone before the list has moved. Opening waits for the body's
+ * first layout, so the height it unfolds to is the real one. At rest it is in
+ * the row's flow, so text streaming into it grows it.
+ *
+ * Whether it is clipped is decided on the UI thread (`clipped`), in the same
+ * frame as the height: a fold starts from the height on screen and lands on
+ * it, so React only mounts the body and takes it away. A change a tap made
+ * (`tapped`) also moves the list by the height gained, in the same frame, so
+ * the tapped header stays under the finger; one the row made by itself (a run
+ * starting) leaves the list where it is.
  */
-function Reveal({ play, style, children }: { play: boolean; style: StyleProp<ViewStyle>; children: ReactNode }): ReactNode {
-  const value = useEnter(180, !play);
-  const fade = useAnimatedStyle(() => ({ opacity: value.get() }));
-  return <Reanimated.View style={[style, fade]}>{children}</Reanimated.View>;
+function Collapsible({
+  open,
+  tapped,
+  regrow,
+  style,
+  children,
+}: {
+  open: boolean;
+  tapped?: { current: boolean };
+  /** Set by a tap inside the open body that changes its height: the list moves by the change, as for `tapped`. */
+  regrow?: { current: boolean };
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}): ReactNode {
+  const pin = useContext(PinContext);
+  const [phase, setPhase] = useState<FoldPhase>(() => foldInitial(open));
+  const [asked, setAsked] = useState(open);
+  let now = phase;
+  if (asked !== open) {
+    // Decided in this render: a body that opens is in the tree (clipped to nothing) from its first frame.
+    now = foldTo(phase, open);
+    setAsked(open);
+    setPhase(now);
+  }
+  const progress = useSharedValue(open ? 1 : 0);
+  /** The body's full height, from its layout; 0 while it is out of the tree, so an opening body waits to be measured. */
+  const measured = useSharedValue(0);
+  /** Out of flow under a clip that follows the motion; in flow (its own height) at rest open. */
+  const clipped = useSharedValue(!open);
+  const pinning = useSharedValue(false);
+  /** Where the list and the body were when a tapped motion started (`pinOffset`). */
+  const pinBase = useSharedValue(0);
+  const pinFrom = useSharedValue(0);
+  const waiting = useRef(false);
+  const land = useCallback((opened: boolean) => setPhase((current) => foldLanded(current, opened)), []);
+  const move = useCallback(
+    (opened: boolean) => {
+      // At the height on screen either way: the clip takes over (or lets go) without a visible change.
+      clipped.set(true);
+      if (pin !== undefined) {
+        pinBase.set(pin.offset.get());
+        pinFrom.set(measured.get() * progress.get());
+      }
+      progress.set(
+        withTiming(opened ? 1 : 0, opened ? UNFOLD : FOLD, (finished) => {
+          "worklet";
+          if (finished !== true) return;
+          pinning.set(false);
+          if (opened) clipped.set(false);
+          scheduleOnRN(land, opened);
+        }),
+      );
+    },
+    [clipped, land, measured, pin, pinBase, pinFrom, pinning, progress],
+  );
+  useLayoutEffect(() => {
+    if (phase === "closed") measured.set(0);
+    if (!foldClipped(phase)) return;
+    const byTap = tapped?.current === true;
+    if (tapped !== undefined) tapped.current = false;
+    pinning.set(byTap && pin !== undefined);
+    const opening = phase === "opening";
+    if (opening && measured.get() === 0) {
+      waiting.current = true;
+      return;
+    }
+    waiting.current = false;
+    move(opening);
+    // Only a new phase moves it; the rest are stable or read as it moves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+  const onLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const height = event.nativeEvent.layout.height;
+      if (regrow?.current === true && pin !== undefined && measured.get() > 0 && !clipped.get()) {
+        // Open and at rest, it changed height on a tap inside it ("Show all"): the list takes the change in the same step.
+        regrow.current = false;
+        const from = measured.get();
+        scheduleOnUI(() => {
+          "worklet";
+          const next = pinOffset(pin.offset.get(), from, height);
+          pin.offset.set(next);
+          scrollTo(pin.list, 0, next, false);
+        });
+      }
+      measured.set(height);
+      if (!waiting.current) return;
+      waiting.current = false;
+      move(true);
+    },
+    [clipped, measured, move, pin, regrow],
+  );
+  useAnimatedReaction(
+    () => measured.get() * progress.get(),
+    (height, previous) => {
+      if (previous === null || pin === undefined || !pinning.get() || height === previous) return;
+      const next = pinOffset(pinBase.get(), pinFrom.get(), height);
+      pin.offset.set(next);
+      scrollTo(pin.list, 0, next, false);
+    },
+  );
+  const clip = useAnimatedStyle(() => ({ height: clipped.get() ? measured.get() * progress.get() : "auto" }));
+  const body = useAnimatedStyle(() => {
+    const p = progress.get();
+    return {
+      position: clipped.get() ? "absolute" : "relative",
+      opacity: interpolate(p, [0, 0.6], [0, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: (1 - p) * -4 }],
+    };
+  });
+  if (!foldMounted(now)) return null;
+  return (
+    <Reanimated.View style={[fold.clip, clip]}>
+      <Reanimated.View style={[style, fold.body, body]} onLayout={onLayout}>
+        {children}
+      </Reanimated.View>
+    </Reanimated.View>
+  );
 }
 
 /** A chevron that points down while closed and turns to point up as its row opens; `fade` also hides it while closed. */
@@ -401,11 +514,7 @@ function TurnDivider({ row }: { row: Extract<Row, { kind: "turn" }> }): ReactNod
   const now = useNow(row.running);
   const pulse = usePulse(row.running, 1400);
   const markOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 0.45] });
-  const arm = useArm();
-  const press = useCallback(() => {
-    arm();
-    toggle(row.id);
-  }, [arm, row.id, toggle]);
+  const press = useCallback(() => toggle(row.id), [row.id, toggle]);
   const beat = useFinishBeat(row);
   const foldable = row.members > 0;
   const label = row.running ? liveLabel(row.live) : turnLabel(row);
@@ -745,12 +854,11 @@ function ThinkingRow({ item }: { item: MessageItem }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
   const [open, setOpen] = useState(false);
-  const mounted = useMounted();
-  const arm = useArm();
+  const tapped = useRef(false);
   const toggle = useCallback(() => {
-    arm();
+    tapped.current = true;
     setOpen((value) => !value);
-  }, [arm]);
+  }, []);
   const active = item.streaming === true && item.text.trim() === "";
   const label = active ? t("transcript.thinking") : thoughtLabel(item.thinkingMs);
   return (
@@ -767,11 +875,9 @@ function ThinkingRow({ item }: { item: MessageItem }): ReactNode {
           </Text>
         )}
       </Pressable>
-      {open ? (
-        <Reveal play={mounted} style={styles.thinkingBody}>
-          <Markdown text={(item.thinking ?? "").trim()} variant="thought" />
-        </Reveal>
-      ) : null}
+      <Collapsible open={open} tapped={tapped} style={styles.thinkingBody}>
+        <Markdown text={(item.thinking ?? "").trim()} variant="thought" />
+      </Collapsible>
     </View>
   );
 }
@@ -824,12 +930,12 @@ function ActivityRow({
   if (row.running && !watched) setWatched(true);
   const open = chosen ?? (row.running || watched);
   const [all, setAll] = useState(false);
-  const mounted = useMounted();
-  const arm = useArm();
+  const tapped = useRef(false);
+  const regrow = useRef(false);
   const toggle = useCallback(() => {
-    arm();
+    tapped.current = true;
     setChosen((value) => !(value ?? (row.running || watched)));
-  }, [arm, row.running, watched]);
+  }, [row.running, watched]);
   const title = activityLabel(row.steps);
   const lead = activityKinds(row.steps)[0] ?? "other";
   const images = row.steps.flatMap((value) => (value.kind === "tool" ? (value.tool.images ?? []) : []));
@@ -855,12 +961,11 @@ function ActivityRow({
         )}
         {row.failed > 0 && !row.running ? <View style={styles.failDot} /> : null}
       </Pressable>
-      {open ? (
-        <Reveal play={mounted} style={styles.steps}>
+      <Collapsible open={open} tapped={tapped} regrow={regrow} style={styles.steps}>
           {row.steps.length > INLINE_STEPS ? (
             <Pressable
               onPress={() => {
-                arm();
+                regrow.current = true;
                 setAll((value) => !value);
               }}
               hitSlop={SLOP}
@@ -886,8 +991,7 @@ function ActivityRow({
               </View>
             ),
           )}
-        </Reveal>
-      ) : null}
+      </Collapsible>
       {images.length > 0 ? (
         <View style={styles.groupImages}>
           <Thumbs parts={images} machine={machine} size={88} max={4} />
@@ -923,12 +1027,11 @@ function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (
   const styles = useStyles(createStyles);
   const colors = useColors();
   const [open, setOpen] = useState(false);
-  const mounted = useMounted();
-  const arm = useArm();
+  const tapped = useRef(false);
   const toggle = useCallback(() => {
-    arm();
+    tapped.current = true;
     setOpen((value) => !value);
-  }, [arm]);
+  }, []);
   const details = useCallback(() => onOpen({ kind: "tool", tool }), [onOpen, tool]);
   const running = tool.status === "running";
   const failed = tool.status === "error";
@@ -984,11 +1087,9 @@ function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (
           <Turn open={open} fade />
         )}
       </Pressable>
-      {open || (running && kind === "run") ? (
-        <Reveal play={mounted} style={styles.toolBody}>
-          <ToolBody tool={tool} cwd={cwd} onDetails={details} />
-        </Reveal>
-      ) : null}
+      <Collapsible open={open || (running && kind === "run")} tapped={tapped} style={styles.toolBody}>
+        <ToolBody tool={tool} cwd={cwd} onDetails={details} />
+      </Collapsible>
       {/* The subagents a delegation started or waits on, always in view: each opens its transcript. */}
       {isAgentCall(tool.name) ? <SubagentLinks tool={tool} /> : null}
     </View>

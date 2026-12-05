@@ -1,6 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import * as WebBrowser from "expo-web-browser";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { draftKeys, useDraft } from "../drafts";
 import { Pressable, Text, View } from "react-native";
 import { pairMachine } from "../api";
 import { getLanguage, t } from "../i18n/index.ts";
@@ -602,7 +603,8 @@ function BrowserSignIn({
 
 function PasswordSignIn({ serverUrl, machines, onSignedIn }: { serverUrl: string; machines: { current: Machine[] }; onSignedIn: (result: RelayLoginResult) => void }): ReactNode {
   const styles = useStyles(createStyles);
-  const [account, setAccount] = useState("");
+  // The account is kept while the app runs (a step back and forth keeps it); the password never is.
+  const [account, setAccount] = useDraft(draftKeys.relayAccount(serverUrl), false);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -611,6 +613,7 @@ function PasswordSignIn({ serverUrl, machines, onSignedIn }: { serverUrl: string
     setError(null);
     try {
       onSignedIn(await loginRelay(serverUrl, account, password, machines.current));
+      setAccount("");
     } catch (cause) {
       setError(messageOf(cause));
       setBusy(false);
@@ -774,7 +777,13 @@ function DirectAddress({ link, machines, onPaired }: { link: string | null; mach
   const styles = useStyles(createStyles);
   const colors = useColors();
   const prefill = link === null ? undefined : readPairing(link);
-  const [url, setUrl] = useState(prefill === undefined ? "" : prefill.ok ? prefill.url : (link ?? ""));
+  // The address is kept while the app runs; a link that opened this step fills it instead. The token is never kept.
+  const [url, setUrl] = useDraft(draftKeys.directAddress, false);
+  // Before the first paint, once: the field never shows the kept address under a link's.
+  useLayoutEffect(() => {
+    if (prefill !== undefined) setUrl(prefill.ok ? prefill.url : (link ?? ""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [token, setToken] = useState(prefill?.ok === true ? prefill.token : "");
   const [error, setError] = useState<string | null>(prefill !== undefined && !prefill.ok ? pairingMessage(prefill.problem, prefill.host) : null);
   const [busy, setBusy] = useState(false);
@@ -804,6 +813,7 @@ function DirectAddress({ link, machines, onPaired }: { link: string | null; mach
         secret = token;
       }
       onPaired(await pairMachine(base, secret, machines.current));
+      setUrl("");
     } catch (cause) {
       setError(messageOf(cause));
       setBusy(false);
@@ -842,7 +852,7 @@ function SelfHosted({
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useDraft(draftKeys.relayServer, false);
   const [server, setServer] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const check = () => {

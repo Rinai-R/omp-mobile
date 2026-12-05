@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
+import { draftKeys, useDraft } from "../drafts";
 import { StyleSheet, Text, View } from "react-native";
 import { dotOf, linkName, linkText, type Probe } from "../probe";
 import { SANS, MONO, radius, useStyles, type Palette } from "../theme";
@@ -40,15 +41,19 @@ function InfoRow({ label, value, last = false }: { label: string; value: string;
  */
 export function MachineSheet({ machine, probe, onOpen, onRemove, onRename, onClose }: Props): ReactNode {
   const styles = useStyles(createStyles);
-  const [name, setName] = useState("");
-  // Each opening starts from the name it has now.
-  useEffect(() => {
-    if (machine !== null) setName(machine.label ?? "");
-  }, [machine]);
+  // A name typed and not saved is kept (`=` marks it, so an emptied field is kept too); otherwise the name it has now.
+  const [typed, setTyped] = useDraft(draftKeys.rename(machine?.id ?? ""));
+  const name = typed.startsWith("=") ? typed.slice(1) : (machine?.label ?? "");
+  const setName = useCallback(
+    (value: string) => setTyped(value === (machine?.label ?? "") ? "" : `=${value}`),
+    [machine?.label, setTyped],
+  );
   const changed = machine !== null && cleanLabel(name) !== (machine.label === undefined ? undefined : cleanLabel(machine.label));
   const rename = useCallback(() => {
-    if (machine !== null) onRename(machine, cleanLabel(name));
-  }, [machine, name, onRename]);
+    if (machine === null) return;
+    onRename(machine, cleanLabel(name));
+    setTyped("");
+  }, [machine, name, onRename, setTyped]);
   const open = useCallback(() => {
     onClose();
     if (machine !== null) onOpen(machine);

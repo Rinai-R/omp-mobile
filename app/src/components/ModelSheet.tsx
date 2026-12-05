@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
+import { useDraft } from "../drafts";
 import {
   ActivityIndicator,
   Pressable,
@@ -75,6 +76,7 @@ export function ModelSheet({
   onClose,
   onSelectModel,
   onSelectLevel,
+  searchKey,
 }: {
   visible: boolean;
   models: ModelOption[] | null;
@@ -86,11 +88,14 @@ export function ModelSheet({
   onClose: () => void;
   onSelectModel: (model: ModelOption) => void;
   onSelectLevel: (level: string) => void;
+  /** Where the filter typed is kept (`drafts.ts`). */
+  searchKey: string;
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
   const { height } = useWindowDimensions();
-  const [query, setQuery] = useState("");
+  // Memory only: the filter typed is still there when the sheet opens again.
+  const [query, setQuery] = useDraft(searchKey, false);
 
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();

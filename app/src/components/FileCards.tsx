@@ -1,3 +1,4 @@
+import { bridgeContext } from "./Portal";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { listSessionFiles } from "../api";
@@ -28,6 +29,8 @@ export interface FileLinksValue {
 }
 
 export const FileLinksContext = createContext<FileLinksValue | null>(null);
+// Sheets draw above every screen: what this chat offers reaches into them.
+bridgeContext(FileLinksContext);
 
 /**
  * The session's file list, fetched when the chat opens on a daemon with
