@@ -160,10 +160,15 @@ export const SEARCH_FEATURE = "session-search";
 export const FORK_FEATURE = "fork";
 export const SUBAGENTS_FEATURE = "subagents";
 export const FILES_FEATURE = "files";
+/** The daemon serves what an agent sent with `send_to_phone`, and lists just those (`?source=sent`). */
+export const SENT_FILES_FEATURE = "sent-files";
 
-/** The files a session wrote or named in its replies (`files`), newest first, with the directory the daemon resolved them in. */
-export async function listSessionFiles(machine: Machine, sessionId: string): Promise<SessionFiles> {
-  const data = await request<Partial<SessionFiles>>(machine, `/sessions/${encodeURIComponent(sessionId)}/files`);
+/**
+ * A session's downloadable files (`files`), newest first, with the directory the daemon resolved them in.
+ * `sentOnly` (a daemon with `sent-files`): just the files its agent sent; an older daemon answers all of them.
+ */
+export async function listSessionFiles(machine: Machine, sessionId: string, sentOnly: boolean): Promise<SessionFiles> {
+  const data = await request<Partial<SessionFiles>>(machine, `/sessions/${encodeURIComponent(sessionId)}/files${sentOnly ? "?source=sent" : ""}`);
   return { cwd: typeof data.cwd === "string" ? data.cwd : "", files: Array.isArray(data.files) ? data.files : [] };
 }
 

@@ -17,7 +17,6 @@ import {
   FlatList,
   Linking,
   Image,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -72,13 +71,14 @@ import { MONO, SANS, SCALE, radius, useColors, useStyles, type Palette } from ".
 import type { ImagePart, Machine, MessageItem, NoticeItem, ToolItem } from "../types";
 import { isAgentCall } from "../subagents";
 import { SubagentLinks } from "./SubagentLinks";
-import { FileStrip } from "./FileCards";
+import { SentFileRow } from "./FileCards";
+import { ImageViewer, partsGallery, useOpenInGallery } from "./ImageViewer";
+import { partKey } from "../gallery";
 import { BrandMark, Orb, ShimmerText, Spinner, useEnter, usePulse } from "./brand";
 import {
   AgentsGlyph,
   CheckGlyph,
   ChevronDownGlyph,
-  CloseGlyph,
   CopyGlyph,
   FileGlyph,
   ForkGlyph,
@@ -241,8 +241,11 @@ function TranscriptRowImpl({ row, machine, cwd, animate, onOpenStep }: RowProps)
     case "error":
       body = <ErrorLine item={row.item} />;
       break;
+    case "sent":
+      body = <SentFileRow tool={row.tool} />;
+      break;
     case "tail":
-      body = <TurnTail text={row.text} at={row.at} last={row.last} written={row.written} />;
+      body = <TurnTail text={row.text} at={row.at} last={row.last} />;
       break;
     case "notice":
       body = <NoticeLine item={row.item} />;
@@ -292,8 +295,10 @@ function sameRow(a: Row, b: Row): boolean {
     }
     case "tail": {
       const other = b as typeof a;
-      return a.text === other.text && a.at === other.at && a.last === other.last && a.written.join("\n") === other.written.join("\n");
+      return a.text === other.text && a.at === other.at && a.last === other.last;
     }
+    case "sent":
+      return a.tool === (b as typeof a).tool;
     default:
       return a.item === (b as typeof a).item;
   }
@@ -629,7 +634,11 @@ function FadeIn({ progress, children }: { progress: SharedValue<number> | undefi
 
 const FADE_WRAP = { flexShrink: 1 } as const;
 
-/** Images on a message or a step; tapping one opens it full screen. */
+/**
+ * Images on a message or a step; tapping one opens the image viewer there,
+ * with the chat's other pictures beside it. Where no chat gallery holds it
+ * (a subagent's transcript), the viewer pages through these alone.
+ */
 export function Thumbs({
   parts,
   machine,
@@ -645,6 +654,7 @@ export function Thumbs({
   end?: boolean;
 }): ReactNode {
   const styles = useStyles(createStyles);
+  const openInGallery = useOpenInGallery();
   const [open, setOpen] = useState<string | null>(null);
   /** Blob images of a relay machine, fetched through its tunnel by part index. */
   const [fetched, setFetched] = useState<ReadonlyMap<number, string>>(new Map());
@@ -659,31 +669,32 @@ export function Thumbs({
       live = false;
     };
   }, [machine, parts]);
-  const uris = useMemo(
+  const shown = useMemo(
     () =>
       (parts ?? [])
-        .map((part, index) => imageUri(machine, part) ?? fetched.get(index))
-        .filter((uri): uri is string => uri !== undefined)
+        .map((part, index) => ({ part, uri: imageUri(machine, part) ?? fetched.get(index) }))
+        .filter((entry): entry is { part: ImagePart; uri: string } => entry.uri !== undefined)
         .slice(0, max),
     [fetched, machine, max, parts],
   );
-  if (uris.length === 0) return null;
+  const own = useMemo(() => partsGallery(parts ?? []), [parts]);
+  if (shown.length === 0) return null;
   const headers = { authorization: `Bearer ${machine.token}` };
   return (
     <View style={end ? styles.thumbsEnd : styles.thumbs}>
-      {uris.map((uri, index) => (
-        <Pressable key={`${index}-${uri.slice(-24)}`} onPress={() => setOpen(uri)} accessibilityRole="imagebutton" accessibilityLabel={t("transcript.openImage")}>
+      {shown.map(({ part, uri }, index) => (
+        <Pressable
+          key={`${index}-${uri.slice(-24)}`}
+          onPress={() => {
+            if (!openInGallery(partKey(part))) setOpen(partKey(part));
+          }}
+          accessibilityRole="imagebutton"
+          accessibilityLabel={t("transcript.openImage")}
+        >
           <Image source={{ uri, headers }} style={[styles.thumb, { width: size, height: size }]} resizeMode="cover" />
         </Pressable>
       ))}
-      <Modal visible={open !== null} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setOpen(null)}>
-        <Pressable style={styles.viewer} onPress={() => setOpen(null)} accessibilityLabel={t("transcript.closeImage")}>
-          {open !== null ? <Image source={{ uri: open, headers }} style={styles.viewerImage} resizeMode="contain" /> : null}
-          <View style={styles.viewerClose}>
-            <CloseGlyph size={18} color="#ffffff" />
-          </View>
-        </Pressable>
-      </Modal>
+      <ImageViewer items={own} startKey={open} machine={machine} sessionId={undefined} onClose={() => setOpen(null)} />
     </View>
   );
 }
@@ -1303,15 +1314,14 @@ function ErrorLine({ item }: { item: MessageItem }): ReactNode {
   );
 }
 
-/** Under a finished turn: the files it wrote or named, then copy the reply, fork from it (where the daemon can), and the time it ended. */
-function TurnTail({ text, at, last, written }: { text: string; at: number | undefined; last: MessageItem | undefined; written: readonly string[] }): ReactNode {
+/** Under a finished turn: copy the reply, fork from it (where the daemon can), and the time it ended. */
+function TurnTail({ text, at, last }: { text: string; at: number | undefined; last: MessageItem | undefined }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
   const [copied, copy] = useCopy(text);
   const action = useContext(MessageActionContext);
   return (
     <View>
-      <FileStrip written={written} text={text} />
       <View style={styles.tail}>
         <Pressable
           onPress={copy}
@@ -1487,19 +1497,6 @@ function createStyles(c: Palette) {
     thumbs: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
     thumbsEnd: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, maxWidth: "82%" },
     thumb: { borderRadius: radius.md, backgroundColor: c.inset },
-    viewer: { flex: 1, backgroundColor: "#000000f2", alignItems: "center", justifyContent: "center" },
-    viewerImage: { width: "100%", height: "86%" },
-    viewerClose: {
-      position: "absolute",
-      top: 48,
-      right: 20,
-      width: 36,
-      height: 36,
-      borderRadius: 18,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: "#ffffff22",
-    },
 
     errorRow: { flexDirection: "row", gap: 8 },
     errorDot: { ...dot, backgroundColor: c.err },

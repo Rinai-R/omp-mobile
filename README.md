@@ -18,6 +18,8 @@ OMP Mobile is a native phone app for [oh-my-pi](https://github.com/can1357/oh-my
 - **The whole transcript:** images the user sent and images tools produce (screenshots, opened files), edit diffs with their intent, tool results, Markdown tables, OMP's todo list, context usage and queued messages.
 - **Model switching:** tap the model in the composer to pick from OMP's catalog — grouped by provider and searchable — and set its thinking level. The model chip follows the session when it changes.
 - **Photos to the agent:** attach photos from the library or the camera; they are downscaled on the phone and sent with your message.
+- **Files from the agent:** ask for one ("send me the report", "send me a screenshot") and the agent sends it with the `send_to_phone` tool of the omp-mobile plugin: a picture shows in the chat, anything else as a card to open, share or save. Files it only writes or edits stay on the computer.
+- **Image viewer:** tap any picture in a chat to see it full screen: pinch or double-tap to zoom, drag, swipe between the chat's pictures, drag down to close; save it to the phone, share it or copy it.
 - **Approvals on the phone:** OMP's own tool approvals and questions arrive as a sheet, and the turn waits for your answer.
 - **Terminal sessions:** Sessions you started in a terminal on the computer are listed too and continue on the phone. One still open in a terminal waits until that terminal exits.
 - **Notifications:** Android notifications for approvals, questions, and finished turns while the app is in the background.

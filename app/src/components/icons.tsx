@@ -283,6 +283,16 @@ export function ArrowDownGlyph({ size = 14, color }: GlyphProps): ReactNode {
   );
 }
 
+/** Share: an arrow leaving a tray, as the system's share button. */
+export function ShareGlyph({ size = 16, color }: GlyphProps): ReactNode {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 15V4M8 8l4-4 4 4" stroke={color} {...STROKE} strokeWidth={1.8} />
+      <Path d="M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1" stroke={color} {...STROKE} strokeWidth={1.8} />
+    </Svg>
+  );
+}
+
 export function CopyGlyph({ size = 16, color }: GlyphProps): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">

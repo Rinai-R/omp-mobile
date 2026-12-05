@@ -9,45 +9,15 @@ import {
   downloadTarget,
   fileName,
   humanSize,
-  isUnder,
-  mentionedPaths,
   mimeType,
   normalizePath,
   progressLabel,
-  replyFiles,
   resolvePath,
+  writtenFiles,
   writtenPaths,
 } from "../src/files.ts";
-import { layoutRows } from "../src/rows.ts";
 
 const tool = (name, args, extra = {}) => ({ kind: "tool", id: `t-${name}`, name, args, status: "done", ...extra });
-
-test("mentions: paths in prose, relative or absolute, not URLs, directories or bare words", () => {
-  const cwd = "/work/app";
-  const text = [
-    "Wrote `docs/report.md` and ./out/data.csv, see /work/app/build/app.apk.",
-    "Also README.md: line 3, and src/main.ts:12.",
-    "已写入summary.txt，另见 中文/说明.md。",
-    "Docs at https://example.com/guide.html and file:///work/app/x.txt",
-    "The dir src/ and the word version and ../other/leak.txt and /etc/hosts.",
-  ].join("\n");
-  assert.deepEqual(mentionedPaths(text, cwd), [
-    "/work/app/docs/report.md",
-    "/work/app/out/data.csv",
-    "/work/app/build/app.apk",
-    "/work/app/README.md",
-    "/work/app/src/main.ts",
-    "/work/app/已写入summary.txt",
-    "/work/app/summary.txt",
-    "/work/app/中文/说明.md",
-  ]);
-});
-
-test("mentions are deduplicated, home paths and numbers skipped, a trailing slash on the cwd ignored", () => {
-  assert.deepEqual(mentionedPaths("a.txt then ./a.txt then ~/notes.md and 1.5 and v2.0 and x/../a.txt", "/w/"), ["/w/a.txt", "/w/v2.0"]);
-  assert.deepEqual(mentionedPaths("", "/w"), []);
-  assert.deepEqual(mentionedPaths("report.md", ""), [], "no cwd: nothing is under it");
-});
 
 test("written paths: write, legacy and hashline edits with renames; failed calls left out", () => {
   assert.deepEqual(writtenPaths(tool("write", { path: "/tmp/out.bin", content: "x" })), ["/tmp/out.bin"]);
@@ -87,46 +57,28 @@ test("paths resolve against the cwd, POSIX-normalized; home paths stay unresolve
   assert.equal(resolvePath("~/notes.md", "/w"), undefined);
   assert.equal(resolvePath("", "/w"), undefined);
   assert.equal(resolvePath("rel.txt", ""), undefined, "a relative path needs a cwd");
-  assert.equal(isUnder("/w/a", "/w"), true);
-  assert.equal(isUnder("/w", "/w"), false);
-  assert.equal(isUnder("/wx/a", "/w"), false);
-  assert.equal(isUnder("/w/a", "/"), true);
 });
 
-test("a reply's files: the turn's writes always, its mentions only when listed and present", () => {
+test("a step's written files, with what the daemon's list says of them", () => {
   const cwd = "/w";
   const list = [
-    { path: "/w/notes/summary.txt", name: "summary.txt", source: "mentioned", exists: true, size: 7 },
-    { path: "/w/docs/report.md", name: "report.md", source: "written", exists: true, size: 9 },
-    { path: "/w/gone.txt", name: "gone.txt", source: "written", exists: false },
-    { path: "/w/listed-gone.md", name: "listed-gone.md", source: "mentioned", exists: false },
+    { path: "/w/docs/report.md", name: "report.md", source: "sent", exists: true, size: 9 },
+    { path: "/w/gone.txt", name: "gone.txt", source: "sent", exists: false },
   ];
-  const cards = replyFiles(["docs/report.md", "/w/gone.txt", "~/x.txt", "docs/report.md"], "See notes/summary.txt, docs/report.md, missing.md and listed-gone.md.", cwd, list);
+  const cards = writtenFiles(["docs/report.md", "/w/gone.txt", "~/x.txt", "docs/report.md", "new.txt"], cwd, list);
   assert.deepEqual(
     cards.map((card) => [card.path, card.name, card.entry?.exists]),
     [
       ["/w/docs/report.md", "report.md", true],
       ["/w/gone.txt", "gone.txt", false],
-      ["/w/notes/summary.txt", "summary.txt", true],
+      ["/w/new.txt", "new.txt", undefined],
     ],
   );
-  // Before the list arrives: the writes only, nothing known about them.
   assert.deepEqual(
-    replyFiles(["docs/report.md"], "See notes/summary.txt", cwd, null).map((card) => [card.path, card.entry]),
+    writtenFiles(["docs/report.md"], cwd, null).map((card) => [card.path, card.entry]),
     [["/w/docs/report.md", undefined]],
+    "before the list arrives",
   );
-});
-
-test("a finished turn's tail carries the paths its successful calls wrote", () => {
-  const rows = layoutRows([
-    { kind: "message", id: "u1", role: "user", text: "go" },
-    tool("write", { path: "a.txt" }),
-    { ...tool("edit", { input: "[b.ts#ABCD]\n" }), id: "t2" },
-    { ...tool("write", { path: "c.txt" }, { status: "error" }), id: "t3" },
-    { kind: "message", id: "r1", role: "assistant", text: "Done." },
-  ]);
-  const tail = rows.find((row) => row.kind === "tail");
-  assert.deepEqual(tail.written, ["a.txt", "b.ts"]);
 });
 
 test("names, types and sizes", () => {

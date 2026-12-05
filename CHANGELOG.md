@@ -4,6 +4,14 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Files reach the chat only when the agent sends them: ask for one ("send me the report", "send me a screenshot") and the agent calls the new `send_to_phone` tool (every omp the omp-mobile plugin loads into has it, herdr terminals included). A picture shows in the chat; anything else is a card that opens the file, shares it or saves it to the phone. Writing, editing or naming a file no longer puts a card under the reply; a write step's details still offer the files it wrote. The chat header's files sheet now lists what was sent. Needs omp-mobile updated on the computer; an older daemon shows no files button.
+- Pictures in a chat open in a full-screen viewer: pinch or double-tap to zoom, drag a zoomed picture, swipe between the chat's pictures, drag down to close. Save a picture to the phone (Pictures/OMP), share it or copy it.
+
+### 中文
+
+- 文件只在代理主动发送时出现在对话里：跟代理说要哪个文件（「把报告发我」「截个图发我」），它会调用新的 `send_to_phone` 工具（omp-mobile 插件加载到的每个 omp 都有，herdr 终端里的也是）。图片直接显示在对话里，其他文件是一张卡片，可打开、分享或保存到手机。写入、修改或在回复里提到文件不再在回复下面出现卡片；写文件那一步的详情里仍可下载它写的文件。对话标题栏的文件列表改为列出已发送的文件。需要在电脑上更新 omp-mobile；旧版 daemon 不显示文件按钮。
+- 对话里的图片可全屏查看：双指或双击缩放、拖动放大后的图片、左右切换对话里的图片、下滑关闭；可保存到手机（Pictures/OMP）、分享或复制。
+
 ## v0.9.1
 
 - Thoughts, tool stretches and a call's output open and close smoothly: the height unfolds from where it is (a second tap turns it around), the row you tapped stays under your finger, and what is below slides instead of jumping. No more blank frame on closing or empty lines before the text on opening.
