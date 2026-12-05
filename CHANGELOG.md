@@ -5,10 +5,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 ## Unreleased
 
 - Send any file from the phone, not only photos: `+` → File picks a PDF, a document, a spreadsheet, a zip, code or anything else on the phone. It goes to the computer as soon as it is picked (send waits until it is there), is saved under `~/.omp-mobile/uploads/<session>/` without replacing any file, and the message tells the agent its path, size and type, so the agent reads it with its own tools; nothing is put into the model's context as is. Works in a daemon's session and a herdr terminal's alike, up to 100 MB a file; larger ones are refused on the phone before anything is sent. The chat shows the files you sent as cards with their name and size. Files not sent within an hour, files older than 30 days and a deleted session's files are removed. Needs omp-mobile updated on the computer; an older daemon offers no File item.
+- Long-press a release's notes in the update sheet to select part of them: a still long press turns that release's notes selectable, with a Copy all button. Scrolling, a tap elsewhere, or closing the sheet leaves selection mode; the notes are not selectable otherwise, so a slow drag still just scrolls.
 
 ### 中文
 
 - 手机上的任意文件都能发了，不只是图片：点 `+` → 文件，选 PDF、文档、表格、压缩包、代码或其他任何文件。选中就开始传到电脑（传完才能发送），保存在 `~/.omp-mobile/uploads/<会话>/` 下，不会覆盖已有文件；消息里会告诉 agent 文件的路径、大小和类型，由它用自己的工具读取，不会把文件原样塞进模型上下文。daemon 会话和 herdr 终端会话都支持，单个文件最大 100 MB，超过的在手机上就拦下、不会开始上传。对话里你发的文件显示为带名称和大小的卡片。一小时内没随消息发出的文件、30 天前的文件和已删除会话的文件会被清理。需要在电脑上更新 omp-mobile；旧版 daemon 不显示「文件」选项。
+- 在更新页长按某个版本的更新说明，可以选中其中一部分文字：按住不动即进入选择模式，说明文字可选，并出现「复制全部」按钮。滑动、点别处或关闭页面会退出选择模式；其他时候说明文字不可选，慢慢滑动仍然只是滚动。
 
 ## v0.9.2
 
