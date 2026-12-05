@@ -4,11 +4,15 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.1
+
 - Thoughts, tool stretches and a call's output open and close smoothly: the height unfolds from where it is (a second tap turns it around), the row you tapped stays under your finger, and what is below slides instead of jumping. No more blank frame on closing or empty lines before the text on opening.
 - A sheet that is closing no longer takes the next tap: what is under it answers at once. With the keyboard up, the first tap on a list row is a tap.
 - What you type is kept: the composer of each session, the new-session folder, a computer's new name and the searches survive leaving the screen, and the composer and folder survive the app being killed. Tokens and passwords are never kept.
 - Release notes in the update sheet no longer select text while you scroll.
 - Running sessions read "running" in the aurora colours, with a light that sweeps across the word (still under reduced motion).
+- Long-pressing text in a chat that is still working no longer makes the list jump: while text is selected the list holds still and new steps arrive below; after a tap or a scroll it follows the newest message again.
+- With a screen reader, an open sheet is all it reads: focus no longer moves to the chat behind it.
 
 ### 中文
 
@@ -17,6 +21,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 - 输入的内容会保留：每个会话的输入框、新建会话的目录、电脑的新名字和搜索框离开页面后都还在，输入框和目录在 App 被杀后也还在。token 和密码从不保存。
 - 更新页的更新日志上下滑动时不再误选中文字。
 - 运行中的会话显示为极光配色的「运行中」，一道光扫过文字（减弱动态效果时静止）。
+- 在仍在运行的对话里长按选中文字，列表不再上下抖动：选中期间列表保持不动，新步骤照常加到下面；点一下或滑动后重新跟随最新消息。
+- 使用读屏时，打开的弹层就是读屏能读到的全部，焦点不会再移到后面的对话上。
 
 ## v0.9.0
 
