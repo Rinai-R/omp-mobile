@@ -453,6 +453,9 @@ test("a photo herdr cannot take in one put (over 8 MB) is refused before anythin
 test("a paste herdr does not take, or takes only as typing, fails without sending the text", async () => {
   const fake = fakeHerdr([omp("t1", 4242)]);
   const { daemon } = daemonHeldBy(fake, 4242);
+  // Short only while herdr hangs: the other two fail on their own. The whole paste has this long, `hc connect` starting
+  // and attaching too, which a slow machine can take longer than: the other two then failed as a timeout instead.
+  const pasteTimeoutMs = daemon.herdr.pasteTimeoutMs;
   daemon.herdr.pasteTimeoutMs = 300;
   try {
     await daemon.herdr.start();
@@ -461,11 +464,16 @@ test("a paste herdr does not take, or takes only as typing, fails without sendin
       world.hangPaste = true;
     });
     await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /did not take the paste/);
+    daemon.herdr.pasteTimeoutMs = pasteTimeoutMs;
+    // Whether the hung paste got in before the timeout depends on how fast `hc connect` started.
+    const hung = fake.calls("input").length;
+    assert.ok(hung <= 1);
     fake.set((world) => {
       world.hangPaste = false;
       world.attachAutomaticInput = false;
     });
     await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /without typing as its owner/);
+    assert.equal(fake.calls("input").length, hung, "nothing pasted into a terminal herdr would only type into");
     fake.set((world) => {
       world.attachAutomaticInput = undefined;
       world.exitOnPaste = true;
@@ -474,7 +482,7 @@ test("a paste herdr does not take, or takes only as typing, fails without sendin
     fake.set((world) => {
       world.exitOnPaste = false;
     });
-    assert.equal(fake.calls("input").length, 2, "only the pastes herdr took before it hung or went away");
+    assert.equal(fake.calls("input").length, hung + 1, "the paste went in before the connection went away");
     assert.equal(fake.calls("terminal.send").length, 0, "no text goes without its photo");
     // The terminal takes input again after a failed paste.
     await entry.rpc.prompt("plain text");
