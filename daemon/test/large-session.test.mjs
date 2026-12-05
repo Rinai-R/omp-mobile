@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import WebSocket from "ws";
 import { RpcSession } from "../src/rpc-session.mjs";
@@ -203,6 +203,109 @@ test("a prompt carries the phone's images to omp; malformed images are refused w
   assert.deepEqual(server.promptImages(undefined), []);
 });
 
+/** The daemon's HTTP API on its port, with its token, JSON in and out. */
+function apiOf(daemon) {
+  const { port } = daemon.server.address();
+  return async (method, path, body) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { authorization: "Bearer secret-token-0123456789", "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+}
+
+/** `size` bytes that are not all alike, so a part written twice or out of place shows. */
+const bytesOf = (size) => Buffer.from(Array.from({ length: size }, (_, index) => index % 251));
+
+test("a file the phone sends in parts is saved on the computer and its path told to omp", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omp-mobile-files-"));
+  const prompts = join(dir, "prompts.jsonl");
+  const daemon = daemonWith(dir, { FAKE_PROMPTS: prompts });
+  // A previous run's half-sent file: gone once the daemon starts.
+  mkdirSync(join(dir, "uploads", ".partial"), { recursive: true });
+  writeFileSync(join(dir, "uploads", ".partial", "0123456789abcdef01234567"), "half");
+  await daemon.listen();
+  const api = apiOf(daemon);
+  const entry = await daemon.ensureLive("big-session");
+  const frames = [];
+  const ws = { send: (text) => frames.push(JSON.parse(text)) };
+  const sent = () => (existsSync(prompts) ? readFileSync(prompts, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
+  try {
+    assert.equal(existsSync(join(dir, "uploads", ".partial", "0123456789abcdef01234567")), false, "a previous run's partial goes at start");
+    const file = bytesOf(1_500_000);
+    const opened = await api("POST", "/sessions/big-session/uploads", { name: "../../季度 报告.pdf", size: file.length, mimeType: "application/pdf" });
+    assert.equal(opened.status, 201);
+    const { id, chunkBytes } = opened.body;
+    assert.equal(chunkBytes, 1024 * 1024);
+    const part = (offset, end) => ({ offset, data: file.subarray(offset, end).toString("base64") });
+
+    assert.equal((await api("POST", `/sessions/big-session/uploads/${id}`, part(5, 10))).status, 409, "a part must start where the file is so far");
+    assert.equal((await api("POST", `/sessions/other-session/uploads/${id}`, part(0, 10))).status, 404, "an upload belongs to its session");
+    assert.equal((await api("POST", `/sessions/big-session/uploads/${id}`, part(0, chunkBytes))).body.received, chunkBytes);
+
+    // Not whole yet: the prompt is refused and nothing reaches omp.
+    await daemon.handleClientMessage(entry, ws, JSON.stringify({ type: "prompt", text: "read it", files: [id] }));
+    assert.match(frames.at(-1).error, /file 1: still uploading/);
+    assert.equal(sent().length, 0);
+
+    assert.equal((await api("POST", `/sessions/big-session/uploads/${id}`, part(chunkBytes, file.length))).body.received, file.length);
+    assert.equal((await api("POST", `/sessions/big-session/uploads/${id}`, { offset: file.length, data: "AA==" })).status, 400, "no more than its size");
+
+    await daemon.handleClientMessage(entry, ws, JSON.stringify({ type: "prompt", text: "summarize this", files: [id] }));
+    assert.deepEqual(frames.at(-1), { type: "accepted", command: "prompt" });
+    const message = sent()[0].message;
+    const match = /^summarize this\n\nFiles sent from the phone \(saved on this computer; read them with your tools\):\n- (.+) \(1500000 bytes, application\/pdf\)$/.exec(message);
+    assert.ok(match !== null, message);
+    const path = match[1];
+    assert.equal(dirname(path), join(dir, "uploads", "big-session"), "in the session's own directory, not where the name pointed");
+    assert.match(basename(path), /^\d{8}-\d{6}-季度 报告\.pdf$/);
+    assert.ok(readFileSync(path).equals(file), "the bytes the phone sent, in order");
+    assert.deepEqual(readdirSync(join(dir, "uploads", ".partial")), [], "the partial copy goes once omp has the prompt");
+
+    // Sent once: the same upload id does not go again.
+    await daemon.handleClientMessage(entry, ws, JSON.stringify({ type: "prompt", text: "again", files: [id] }));
+    assert.match(frames.at(-1).error, /file 1: not uploaded to this session/);
+    assert.equal(sent().length, 1);
+
+    assert.equal((await api("POST", "/sessions/big-session/uploads", { name: "huge.bin", size: 100 * 1024 * 1024 + 1 })).status, 413);
+    const empty = await api("POST", "/sessions/big-session/uploads", { name: "empty.txt", size: 0, mimeType: "text/plain" });
+    assert.equal((await api("DELETE", `/sessions/big-session/uploads/${empty.body.id}`)).status, 200);
+    assert.equal((await api("DELETE", `/sessions/big-session/uploads/${empty.body.id}`)).status, 404, "a cancelled upload is gone");
+
+    // A deleted session's files go with it.
+    assert.equal((await api("DELETE", "/sessions/big-session")).status, 200);
+    assert.equal(existsSync(join(dir, "uploads", "big-session")), false);
+  } finally {
+    entry.close();
+    await daemon.close();
+  }
+});
+
+test("a prompt omp refuses leaves no file behind and keeps the upload for another try", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "omp-mobile-files-refused-"));
+  const daemon = daemonWith(dir, { FAKE_FAIL: "prompt" });
+  const entry = await daemon.ensureLive("big-session");
+  const frames = [];
+  const ws = { send: (text) => frames.push(JSON.parse(text)) };
+  try {
+    const { id } = daemon.uploads.open("big-session", { name: "notes.txt", size: 3, mimeType: "text/plain" });
+    daemon.uploads.append("big-session", id, { offset: 0, data: Buffer.from("abc").toString("base64") });
+    await daemon.handleClientMessage(entry, ws, JSON.stringify({ type: "prompt", text: "", files: [id] }));
+    assert.equal(frames.at(-1).type, "error");
+    assert.deepEqual(readdirSync(join(dir, "uploads", "big-session")), [], "the file omp was not told about is not left there");
+    assert.ok(daemon.uploads.pending.has(id), "the phone may send the same message again");
+    // Never sent after all: the idle-session sweep drops it after an hour.
+    const later = Date.now() + 61 * 60_000;
+    daemon.uploads.now = () => later;
+    daemon.reapIdleSessions();
+    assert.equal(daemon.uploads.pending.has(id), false);
+  } finally {
+    entry.close();
+  }
+});
+
 test("a session socket that cannot open says why before it closes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "omp-mobile-ws-"));
   const daemon = daemonWith(dir, { FAKE_FAIL: "get_state" });
@@ -220,7 +323,7 @@ test("a session socket that cannot open says why before it closes", async () => 
     const hello = await (await fetch(`http://127.0.0.1:${port}/hello`)).json();
     assert.deepEqual(
       hello.features,
-      ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files"],
+      ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files", "prompt-files"],
       "the app offers only what the daemon does",
     );
     assert.deepEqual(outcome.frames, [{ type: "open_failed", status: 500, error: "fake failure" }]);

@@ -1,9 +1,14 @@
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { mimeType } from "./files";
 import { t } from "./i18n/index.ts";
+import type { UploadState } from "./uploads";
 
 /** A photo attached to the message being written: a preview and the bytes that will be sent. */
-export interface Attachment {
+export interface PhotoAttachment {
+  kind: "photo";
   id: string;
   /** A local file for the thumbnail. */
   uri: string;
@@ -14,7 +19,21 @@ export interface Attachment {
   height: number;
 }
 
-/** At most this many photos per message (the daemon accepts 8). */
+/** Any other file: sent to the computer as soon as it is picked, and saved there when the message goes. */
+export interface FileAttachment {
+  kind: "file";
+  id: string;
+  /** The picker's copy in the app's cache. */
+  uri: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  upload: UploadState;
+}
+
+export type Attachment = PhotoAttachment | FileAttachment;
+
+/** At most this many photos and files per message (the daemon accepts 8 of each). */
 export const MAX_ATTACHMENTS = 6;
 /** The longest side a photo is sent at: enough for a model to read a screenshot, small enough to send fast. */
 const MAX_SIDE = 1600;
@@ -23,7 +42,7 @@ const QUALITY = 0.8;
 let counter = 0;
 
 /** A picked asset scaled so its longest side is at most MAX_SIDE, as base64 JPEG. */
-async function prepare(asset: ImagePicker.ImagePickerAsset): Promise<Attachment> {
+async function prepare(asset: ImagePicker.ImagePickerAsset): Promise<PhotoAttachment> {
   const context = ImageManipulator.manipulate(asset.uri);
   const longest = Math.max(asset.width, asset.height);
   if (longest > MAX_SIDE) {
@@ -42,6 +61,7 @@ async function prepare(asset: ImagePicker.ImagePickerAsset): Promise<Attachment>
   if (saved.base64 === undefined || saved.base64 === "") throw new Error(t("attachments.unreadable"));
   counter += 1;
   return {
+    kind: "photo",
     id: `att-${Date.now().toString(36)}-${counter}`,
     uri: saved.uri,
     data: saved.base64,
@@ -56,7 +76,7 @@ async function prepare(asset: ImagePicker.ImagePickerAsset): Promise<Attachment>
  * Resolves to the prepared photos; an empty list when they cancelled. Throws
  * with a readable message when the permission was refused.
  */
-export async function pickPhotos(source: "library" | "camera", room: number): Promise<Attachment[]> {
+export async function pickPhotos(source: "library" | "camera", room: number): Promise<PhotoAttachment[]> {
   if (room <= 0) return [];
   if (source === "camera") {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -74,7 +94,44 @@ export async function pickPhotos(source: "library" | "camera", room: number): Pr
   if (result.canceled) return [];
   const assets = result.assets.slice(0, room);
   // One at a time: each photo is decoded at full size while it is scaled down.
-  const prepared: Attachment[] = [];
+  const prepared: PhotoAttachment[] = [];
   for (const asset of assets) prepared.push(await prepare(asset));
   return prepared;
+}
+
+/**
+ * Let the user pick any files on the phone (a PDF, a document, a zip, code)
+ * with the system's picker. Resolves to them, not yet sent; empty when they cancelled.
+ */
+export async function pickFiles(room: number): Promise<FileAttachment[]> {
+  if (room <= 0) return [];
+  const result = await DocumentPicker.getDocumentAsync({ type: "*/*", multiple: room > 1, copyToCacheDirectory: true });
+  if (result.canceled) return [];
+  const files: FileAttachment[] = [];
+  for (const asset of result.assets.slice(0, room)) {
+    const info = asset.size === undefined ? await FileSystem.getInfoAsync(asset.uri) : undefined;
+    const size = asset.size ?? (info?.exists === true ? info.size : 0);
+    counter += 1;
+    files.push({
+      kind: "file",
+      id: `att-${Date.now().toString(36)}-${counter}`,
+      uri: asset.uri,
+      name: asset.name,
+      size,
+      // The picker's type, else one from the name; the computer is told octet-stream for what neither knows.
+      mimeType: asset.mimeType ?? mimeType(asset.name),
+      upload: { phase: "uploading", received: 0 },
+    });
+  }
+  return files;
+}
+
+/** How `uploadFile` reads a picked file: `length` bytes from `position`, as base64. */
+export function filePart(uri: string): (position: number, length: number) => Promise<string> {
+  return (position, length) => FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64, position, length });
+}
+
+/** The picker's copy of a file, once the computer has it whole or the file was removed: it can be large. */
+export function dropCopy(uri: string): void {
+  void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
 }

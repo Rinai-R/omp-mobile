@@ -10,6 +10,7 @@
 import { execFile } from "node:child_process";
 import { open, readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { splitFiles, storedName } from "./uploads.mjs";
 
 /** How far into a file the first prompt is looked for; headers and setup entries come first. */
 const TITLE_SCAN_BYTES = 512 * 1024;
@@ -33,9 +34,10 @@ function textOfContent(content) {
   return "";
 }
 
-/** The first user prompt, as one line of at most 80 characters. */
+/** The first user prompt, as one line of at most 80 characters; files a phone sent show by name, not as their note. */
 export function promptTitle(content) {
-  return oneLine(textOfContent(content));
+  const { text, files } = splitFiles(textOfContent(content));
+  return oneLine(text) || oneLine(files.map((file) => storedName(file.path)).join(", "));
 }
 
 /**

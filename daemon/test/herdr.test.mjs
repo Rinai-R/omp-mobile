@@ -439,6 +439,30 @@ test("a paste herdr does not take, or takes only as typing, fails without sendin
   }
 });
 
+test("files the phone sent reach a herdr terminal's omp as their paths in the text, not as pastes", async () => {
+  const fake = fakeHerdr([omp("t1", 4242)]);
+  const { daemon, dir } = daemonHeldBy(fake, 4242);
+  const frames = [];
+  const ws = { send: (text) => frames.push(JSON.parse(text)) };
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const { id } = daemon.uploads.open("s1", { name: "spec.docx", size: 4, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    daemon.uploads.append("s1", id, { offset: 0, data: Buffer.from("PK\x03\x04").toString("base64") });
+    await daemon.handleClientMessage(entry, ws, JSON.stringify({ type: "prompt", text: "review this", files: [id] }));
+    assert.deepEqual(frames.at(-1), { type: "accepted", command: "prompt" });
+    const [sent] = fake.calls("terminal.send").map((call) => call.params.text);
+    const path = /\n- (.+) \(4 bytes, application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document\)$/.exec(sent)?.[1];
+    assert.ok(sent.startsWith("review this\n\nFiles sent from the phone") && path !== undefined, sent);
+    assert.ok(path.startsWith(join(dir, "uploads", "s1", "")), path);
+    assert.equal(readFileSync(path, "latin1"), "PK\x03\x04");
+    assert.equal(fake.calls("terminal.put").length, 0, "no file goes through herdr's 8 MB put: the terminal's omp runs on this computer");
+    assert.equal(fake.calls("input").length, 0, "nothing is pasted");
+  } finally {
+    await daemon.close();
+  }
+});
+
 test("one prompt's photos and text go in before the next prompt's", async () => {
   const fake = fakeHerdr([omp("t1", 4242)]);
   const { daemon } = daemonHeldBy(fake, 4242);
