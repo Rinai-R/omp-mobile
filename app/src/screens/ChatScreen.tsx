@@ -1248,9 +1248,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           )}
         </View>
 
-        {error !== null ? (
-                <Banner text={error} onPress={() => setError(null)} />
-              ) : null}
+        {error !== null ? <Banner floating text={error} onPress={() => setError(null)} /> : null}
         {status === "offline" ? (
           <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
             <View style={styles.offline} accessibilityLiveRegion="polite">

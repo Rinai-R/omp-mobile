@@ -8,7 +8,11 @@
  *   message; no word-by-word stream without the omp-mobile extension).
  * - Running or not: herdr's status for the terminal (omp reports it).
  * - Input: `terminal.send`, which waits for the owner's draft; a stop is
- *   `terminal.interrupt`.
+ *   `terminal.interrupt`. Photos go beside the terminal (`terminal.put`) and
+ *   their paths are pasted into omp's composer first: omp attaches a pasted
+ *   image path as that image, and holds the text and Enter that follow until
+ *   it has. A model or thinking-level change is omp's own `/model` or
+ *   `/effort`, typed while omp is idle; the session file then records it.
  * - A dialog (tool approval, a question): its screen text, answered with
  *   keys, and only while that same dialog is still up.
  * - A tool approval the omp-mobile plugin in that omp lists (OMP 19.4.3 and
@@ -36,12 +40,16 @@ const SETTLE_MS = 150;
 const SETTLE_READS = 12;
 /** Where model and thinking-level changes are looked for when the session opens. */
 const SETTINGS_TAIL_BYTES = 4 * 1024 * 1024;
+/** How long a typed `/model` or `/effort` gets to show up in the session file. */
+const COMMAND_WAIT_MS = 8_000;
+/** A photo's file name beside the terminal ends in the extension omp knows the image by. */
+const PHOTO_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+/** What omp shows when `/model` or `/effort` changed nothing (its `showError` texts): the reason the phone is shown. */
+const COMMAND_FAILURE = /(Unknown model: [^\n]*|No API key for [^\n]*|Unknown thinking level: [^\n]*|[^\s│]+ has no adjustable thinking level\.)/;
+const BLOCKED = "omp is waiting for an answer in the terminal; answer it first.";
 
 /** The keys a phone may press in a terminal dialog: moving, choosing, answering yes/no, leaving. */
 const DIALOG_KEYS = new Set(["enter", "esc", "up", "down", "left", "right", "tab", "shift+tab", "space", "backspace", "y", "n", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
-
-/** What the phone may do in such a session, as `state.capabilities` and the session summary say. */
-export const HERDR_CAPABILITIES = Object.freeze({ stream: "message", models: false, images: false, approvals: "keys" });
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -107,17 +115,28 @@ function settingsOf(file) {
   return settings;
 }
 
+/** Apply one session-file line to `settings`; returns the kind of setting it changed, if any. */
 function applySetting(settings, line) {
-  if (!line.includes("_change")) return;
+  if (!line.includes("_change")) return undefined;
   let entry;
   try {
     entry = JSON.parse(line);
   } catch {
-    return;
+    return undefined;
   }
-  if (entry?.type === "model_change") settings.model = modelFrom(entry.model) ?? settings.model;
-  if (entry?.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") settings.thinkingLevel = entry.thinkingLevel;
+  if (entry?.type === "model_change") {
+    settings.model = modelFrom(entry.model) ?? settings.model;
+    return "model";
+  }
+  if (entry?.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") {
+    settings.thinkingLevel = entry.thinkingLevel;
+    return "thinking";
+  }
+  return undefined;
 }
+
+/** `provider/id` as omp names a model; an id alone when no provider is known. */
+const modelSpec = (model) => (model === undefined ? undefined : model.provider === undefined ? model.id : `${model.provider}/${model.id}`);
 
 export class HerdrSession extends EventEmitter {
   /**
@@ -127,13 +146,14 @@ export class HerdrSession extends EventEmitter {
    * @param {number} options.pid the omp process that holds the session
    * @param {string} options.sessionId
    * @param {string} options.sessionFile
-   * @param {() => Promise<boolean | undefined>} [options.owns] whether that omp still has this session (undefined: cannot tell)
+   * @param {() => Promise<object[]>} options.listModels the models omp here may switch to, as the phone lists them
    * @param {(error: unknown) => void} [options.log] where a failed look at the files is reported
    */
   constructor(options) {
     super();
     this.via = "herdr";
-    this.capabilities = HERDR_CAPABILITIES;
+    // Photos need a herdr that can paste into its terminals.
+    this.capabilities = Object.freeze({ stream: "message", models: true, images: options.herdr.canPaste, approvals: "keys" });
     this.herdr = options.herdr;
     this.address = options.address;
     this.pid = options.pid;
@@ -141,6 +161,15 @@ export class HerdrSession extends EventEmitter {
     this.sessionFile = options.sessionFile;
     this.owns = options.owns;
     this.log = options.log ?? ((error) => console.error(error));
+    this.listModels = options.listModels;
+    /** How long a typed `/model` or `/effort` gets to show up in the session file. */
+    this.commandWaitMs = COMMAND_WAIT_MS;
+    /** The models last listed, for the thinking levels of the current one. */
+    this.models = undefined;
+    /** Input into the terminal, one at a time: a photo's paste and its text must not interleave with another's. */
+    this.typing = Promise.resolve();
+    /** Setting changes read from the session file since the session opened, by kind. */
+    this.changes = { model: 0, thinking: 0 };
     /** Open terminal dialogs and listed approvals, as the phone sees them (`extensionRequests`, as an RpcSession has). */
     this.extensionRequests = new Map();
     /** Per terminal dialog: what must still hold for its keys to go in. */
@@ -349,7 +378,8 @@ export class HerdrSession extends EventEmitter {
     this.partial = lines.pop() ?? "";
     for (const line of lines) {
       if (line.trim() === "") continue;
-      applySetting(this.settings, line);
+      const changed = applySetting(this.settings, line);
+      if (changed !== undefined) this.changes[changed] += 1;
       let entry;
       try {
         entry = JSON.parse(line);
@@ -409,16 +439,45 @@ export class HerdrSession extends EventEmitter {
     return { messages: read?.messages ?? [], base: read?.base ?? 0 };
   }
 
-  /** Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared. */
+  /** One input into the terminal at a time, in the order asked. */
+  exclusive(work) {
+    const run = this.typing.then(work, work);
+    this.typing = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared.
+   * Photos go first, pasted as their paths: omp attaches them and holds the text and its Enter until it has.
+   * @param {string} text
+   * @param {{type: "image", data: string, mimeType: string}[]} [images]
+   */
   async prompt(text, images = []) {
-    if (images.length > 0) throw new Error("Images need the omp-mobile extension in that terminal's omp (update omp-mobile there).");
-    this.ensureOmp();
-    try {
-      return await this.herdr.send(this.address, text);
-    } catch (error) {
-      if (error?.kind === "blocked") throw new Error("omp is waiting for an answer in the terminal; answer it first.");
-      throw error;
+    if (images.length > 0 && !this.capabilities.images) {
+      throw new Error("This computer's herdr-core cannot paste photos into its terminals. Update it there (hc update), then open the session again.");
     }
+    return this.exclusive(async () => {
+      const terminal = this.ensureOmp();
+      try {
+        if (images.length > 0) {
+          // Pasted into a dialog, a path would answer it: photos only go to omp's composer.
+          if (terminal.status?.state === "blocked") throw Object.assign(new Error(BLOCKED), { kind: "blocked" });
+          const stamp = Date.now();
+          const paths = [];
+          for (const [index, image] of images.entries()) {
+            paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
+          }
+          // One paste per photo: a single path is an image to omp even when its folder has spaces.
+          await this.herdr.paste(this.address, paths);
+          // Without text, Enter alone sends the photos waiting in the composer.
+          if (text.trim() === "") return await this.herdr.keys(this.address, ["enter"]);
+        }
+        return await this.herdr.send(this.address, text);
+      } catch (error) {
+        if (error?.kind === "blocked") throw new Error(BLOCKED);
+        throw error;
+      }
+    });
   }
 
   async abort() {
@@ -486,20 +545,69 @@ export class HerdrSession extends EventEmitter {
     throw new Error("a herdr session lists subagents from its files");
   }
 
+  /** The models omp here may switch to: what a session's own omp lists. */
   async availableModels() {
-    throw new Error("Switching models in a terminal session needs the omp-mobile extension there.");
+    this.models = await this.listModels();
+    return this.models;
   }
 
-  async setModel() {
-    throw new Error("Switching models in a terminal session needs the omp-mobile extension there.");
+  /**
+   * Switch the terminal's omp to another model with its `/model`, as the owner would type it.
+   * @param {string} provider
+   * @param {string} modelId
+   */
+  async setModel(provider, modelId) {
+    const spec = `${provider}/${modelId}`;
+    if (provider === "" || modelId === "" || /\s/.test(spec)) throw Object.assign(new Error("not a model"), { status: 400 });
+    return this.command(`/model ${spec}`, "model", "switch the model");
   }
 
+  /** The levels of the current model, from the model list: off, then its efforts. */
   async availableThinkingLevels() {
-    return { levels: [] };
+    // A switch still going in decides which model's levels these are.
+    await this.typing;
+    const current = modelSpec(this.settings.model);
+    const model = (this.models ?? (await this.availableModels())).find((item) => `${item.provider}/${item.id}` === current);
+    return { levels: model === undefined ? [] : ["off", ...(model.efforts ?? [])] };
   }
 
-  async setThinkingLevel() {
-    throw new Error("Changing the thinking level in a terminal session needs the omp-mobile extension there.");
+  /** Set the thinking level with omp's `/effort`. */
+  async setThinkingLevel(level) {
+    if (!/^[a-z]+$/.test(level)) throw Object.assign(new Error("not a thinking level"), { status: 400 });
+    // omp records only a change: the level it has needs nothing typed.
+    if (level === this.settings.thinkingLevel) return this.getState();
+    return this.command(`/effort ${level}`, "thinking", "change the thinking level");
+  }
+
+  /**
+   * Type an omp command while omp is idle, then wait until the session file records the change it makes.
+   * A command omp refuses changes nothing: the reason on its screen, if it shows one, is the error.
+   * @param {string} text
+   * @param {"model" | "thinking"} kind
+   * @param {string} what for the error, `switch the model`
+   */
+  command(text, kind, what) {
+    return this.exclusive(async () => {
+      const terminal = this.ensureOmp();
+      const state = terminal.status?.state;
+      if (state === "working" || state === "blocked") throw new Error(`omp is busy in the terminal; ${what} once it is idle.`);
+      this.readAppended();
+      const before = this.changes[kind];
+      await this.herdr.send(this.address, text);
+      const deadline = Date.now() + this.commandWaitMs;
+      while (Date.now() < deadline) {
+        this.readAppended();
+        if (this.changes[kind] > before) return this.getState();
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      let reason;
+      try {
+        reason = COMMAND_FAILURE.exec(await this.herdr.screen(this.address))?.[1]?.trim();
+      } catch {
+        // No screen: the plain error says enough.
+      }
+      throw new Error(`omp did not ${what}${reason ? `: ${reason}` : "; look at the terminal."}`);
+    });
   }
 
   detach() {

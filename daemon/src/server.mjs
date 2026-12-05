@@ -1533,6 +1533,7 @@ class Daemon {
         return owners === undefined ? undefined : owners.get(id) === pid;
       },
       log: (error) => this.log(error),
+      listModels: () => this.ompModels(stored.cwd),
     });
     try {
       await rpc.start();
@@ -1563,6 +1564,21 @@ class Daemon {
     } catch (error) {
       await rpc.close();
       throw error;
+    }
+  }
+
+  /**
+   * The models an omp in `cwd` may switch to, as a session's own omp lists them: asked of a
+   * short-lived omp without a session, for a session whose omp only a terminal reaches.
+   * @param {string} cwd
+   */
+  async ompModels(cwd) {
+    const rpc = new RpcSession({ cwd: ensureWorkingDirectory(cwd), ompBin: this.options.omp, extraArgs: ["--no-session"] });
+    try {
+      await rpc.start();
+      return await rpc.availableModels();
+    } finally {
+      await rpc.close();
     }
   }
 

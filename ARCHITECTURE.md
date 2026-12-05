@@ -150,6 +150,15 @@ A session in a herdr terminal is not run by the daemon, so its omp has no RPC ch
 
 An approval that is not answerable (provider safety checks, `tools.restrictedFolders`) stays a terminal dialog answered with keys. With an older OMP, or without the plugin in that omp, nothing is listed and every dialog is answered with keys.
 
+## Input into a herdr session
+
+A herdr session's prompt is typed into the terminal (`terminal.send`, which waits for the owner's draft). Photos and model changes go in the same way, as the owner would do them there:
+
+- **Photos** (herdr-core 0.1.23 or later; otherwise the session reports `images: false`): each lands beside the terminal (`terminal.put`), then its path is pasted into omp's composer without Enter. The paste goes through a short-lived framed `hc connect`, attached passively (`resumed`) and sent as automatic input, so it neither resizes the terminal nor counts as the owner typing. omp attaches a pasted image path as that image and holds the text and Enter that follow until it has; the text then goes in with `terminal.send` (Enter alone for a photo without text). Nothing is pasted while omp shows a dialog.
+- **Model and thinking level:** the list comes from a short-lived `omp --mode rpc-ui --no-session` in the session's folder (`get_available_models`, as a phone-started session lists it), and the levels from the current model's efforts. A choice is typed as `/model <provider>/<id>` or `/effort <level>`, only while omp is not working or asking, and is done once the session file records the `model_change` or `thinking_level_change`. If none comes within 8 s, the phone gets omp's reason from the screen (`Unknown model: …`, `No API key for …`).
+
+Input into one terminal goes one at a time, so a photo's paste and its text never interleave with another prompt or command.
+
 ## Notifications
 
 `GET /events` streams attention frames, one per line of `data:`:

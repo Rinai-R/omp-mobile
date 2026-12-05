@@ -487,20 +487,26 @@ export function EmptyState({
   );
 }
 
-/** A tappable error strip under a header, with an optional action on its right. */
+/**
+ * A tappable error strip under a header, with an optional action on its right.
+ * `floating`: a card over content that scrolls beneath it (the chat's header area),
+ * opaque on the grouped surface with the floating chrome's shadow, so the text under it never shows through.
+ */
 export function Banner({
   text,
   onPress,
   action,
+  floating = false,
 }: {
   text: string;
   onPress?: () => void;
   action?: { label: string; onPress: () => void };
+  floating?: boolean;
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
-  return (
-    <Pressable onPress={onPress} style={styles.banner} accessibilityRole="alert">
+  const strip = (
+    <Pressable onPress={onPress} style={[styles.banner, floating && styles.bannerFloating]} accessibilityRole="alert">
       <View style={styles.bannerDot}>
         <LiveDot color={colors.err} size={6} />
       </View>
@@ -518,6 +524,7 @@ export function Banner({
       ) : null}
     </Pressable>
   );
+  return floating ? <View style={styles.bannerCard}>{strip}</View> : strip;
 }
 
 /** Past this share of its height (projected, so a flick counts) a released sheet dismisses. */
@@ -1139,6 +1146,9 @@ function createStyles(c: Palette) {
       borderBottomColor: c.errBorder,
     },
     bannerDot: { alignSelf: "flex-start", paddingTop: 6 },
+    // The error tint over an opaque card: the strip's own colours, readable over any transcript.
+    bannerCard: { marginHorizontal: 12, marginTop: 6, borderRadius: radius.xl, backgroundColor: c.group, boxShadow: c.capsuleShadow },
+    bannerFloating: { borderRadius: radius.xl, borderWidth: StyleSheet.hairlineWidth, borderColor: c.errBorder, paddingVertical: 11 },
     bannerText: { flex: 1, fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.err },
     bannerAction: {
       height: 26,
