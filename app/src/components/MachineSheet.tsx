@@ -41,12 +41,16 @@ function InfoRow({ label, value, last = false }: { label: string; value: string;
  */
 export function MachineSheet({ machine, probe, onOpen, onRemove, onRename, onClose }: Props): ReactNode {
   const styles = useStyles(createStyles);
-  // A name typed and not saved is kept (`=` marks it, so an emptied field is kept too); otherwise the name it has now.
-  const [typed, setTyped] = useDraft(draftKeys.rename(machine?.id ?? ""));
+  // A name typed and not saved is kept while the app runs (`=` marks it, so an emptied field is kept too); otherwise the name it has now.
+  const [typed, setTyped] = useDraft(draftKeys.rename(machine?.id ?? ""), false);
   const name = typed.startsWith("=") ? typed.slice(1) : (machine?.label ?? "");
   const setName = useCallback(
-    (value: string) => setTyped(value === (machine?.label ?? "") ? "" : `=${value}`),
-    [machine?.label, setTyped],
+    (value: string) => {
+      // No machine, no key: nothing is written under `rename:`.
+      if (machine === null) return;
+      setTyped(value === (machine.label ?? "") ? "" : `=${value}`);
+    },
+    [machine, setTyped],
   );
   const changed = machine !== null && cleanLabel(name) !== (machine.label === undefined ? undefined : cleanLabel(machine.label));
   const rename = useCallback(() => {
