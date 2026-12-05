@@ -81,3 +81,14 @@ test("sending (an empty draft) and closing a session or removing a computer drop
   assert.equal(store.has(`${PREFIX}composer:m2:a`), false);
   assert.equal(readDraft(draftKeys.composer("m3", "a")), "other computer");
 });
+
+test("a field typed into before the saved drafts arrive keeps what was typed", async () => {
+  store.set(`${PREFIX}composer:m9:s9`, JSON.stringify({ value: "saved earlier", at: Date.now() }));
+  store.set(`${PREFIX}composer:m9:s8`, JSON.stringify({ value: "saved too", at: Date.now() }));
+  // A fresh copy of the module: the app just started and has not read the disk yet.
+  const fresh = await import("../src/drafts.ts?typed-first");
+  fresh.writeDraft(fresh.draftKeys.composer("m9", "s9"), "typed while loading");
+  await fresh.loadDrafts();
+  assert.equal(fresh.readDraft(fresh.draftKeys.composer("m9", "s9")), "typed while loading");
+  assert.equal(fresh.readDraft(fresh.draftKeys.composer("m9", "s8")), "saved too");
+});
