@@ -6,11 +6,12 @@
  * No real herdr-core is involved: the fake reads its world from a JSON file.
  */
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readWorld, writeWorld } from "../fixtures/world-file.mjs";
 import { answerPath, approvalsPath, writeJson } from "../src/approval-bridge.mjs";
 import { Herdr } from "../src/herdr.mjs";
 import { MAX_PUT_BYTES, composerOf, freshReason, imageProblem } from "../src/herdr-session.mjs";
@@ -41,7 +42,7 @@ function fakeHerdr(terminals, screens = {}) {
   chmodSync(bin, 0o755);
   writeFileSync(log, "");
   const world = { terminals, screens };
-  const write = () => writeFileSync(state, JSON.stringify(world));
+  const write = () => writeWorld(state, world);
   write();
   return {
     dir,
@@ -53,7 +54,7 @@ function fakeHerdr(terminals, screens = {}) {
       write();
     },
     /** The screen of terminal `address` as the fake has it now (a paste or a key may have changed it). */
-    screen: (address) => JSON.parse(readFileSync(state, "utf8")).screens?.[address] ?? "",
+    screen: (address) => readWorld(state).screens?.[address] ?? "",
     calls: (method) =>
       readFileSync(log, "utf8")
         .split("\n")
@@ -160,6 +161,50 @@ test("a herdr that does not answer leaves the daemon offline, not failing", asyn
   await missing.start();
   assert.equal(missing.online, false);
   missing.close();
+});
+
+test("the fake herdr's world is replaced whole: what reads it while it changes sees it before or after, never half", async () => {
+  // A screen big enough that writing it takes a while: a write half done would be read here.
+  const screen = (letter) => letter.repeat(1 << 20);
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: screen("a") });
+  const herdr = new Herdr({ bin: fake.bin, env: fake.env });
+  try {
+    await herdr.start();
+    assert.equal(herdr.online, true);
+    // Each call's outcome as it lands, so a failed one waits for the assertions below.
+    const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+    // Every writer at once: pastes write their chip, reads write back what is left of `screenSeq`, the test rewrites it all.
+    const pastes = [];
+    let pasting = 0;
+    const reads = [];
+    const rounds = 64;
+    // A paste every other round; on until the last is done (or a connection died: reads then fail at once, so each round yields).
+    for (let round = 0; round < rounds || (pasting > 0 && herdr.online); round += 1) {
+      if (round < rounds && round % 2 === 0) {
+        pasting += 1;
+        pastes.push(settle(herdr.paste("t1", [`/fake/files/t1/p${round}.png`])).finally(() => (pasting -= 1)));
+      }
+      const read = settle(herdr.screen("t1"));
+      fake.set((world) => {
+        const letter = round % 2 === 0 ? "b" : "a";
+        world.screens.t1 = screen(letter);
+        world.screenSeq = { t1: [screen(letter), screen(letter)] };
+      });
+      reads.push(await read);
+      await new Promise((resolveWait) => setImmediate(resolveWait));
+    }
+    const outcomes = [...reads, ...(await Promise.all(pastes))];
+    assert.deepEqual(outcomes.filter((outcome) => outcome.error !== undefined).map((outcome) => outcome.error.message), [], "no connection died reading the world");
+    for (const { value: text } of reads) {
+      const [body, ...composer] = text.split("\n");
+      assert.ok(body === screen("a") || body === screen("b"), `a screen of one world, not ${body.length} bytes of two`);
+      assert.ok(composer.length === 0 || (composer.length === 1 && composer[0] === "╰─ \uf03e #1"), composer.join("\n").slice(0, 80));
+    }
+    assert.equal(herdr.online, true);
+  } finally {
+    herdr.close();
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
 });
 
 test("a session held by an omp in herdr opens through herdr, without a takeover", async () => {

@@ -2,7 +2,8 @@
 /**
  * A fake `hc connect` for tests: herdr-core's JSON-RPC lines over stdio, its
  * terminals read from the JSON file FAKE_HC_STATE (re-read on every call, so a
- * test changes the world by rewriting it), every call appended to FAKE_HC_LOG.
+ * test changes the world by rewriting it; see world-file.mjs for how it is
+ * written), every call appended to FAKE_HC_LOG.
  * `events.subscribe` answers with a snapshot, then reports each change of a
  * terminal it sees in the file as an event, with a heartbeat.
  * `hello` with `framed` switches to herdr's frames: `terminal.attach` opens a
@@ -14,7 +15,8 @@
  * is what Ctrl+U leaves on it (omp's prediction coming back).
  * Never talks to a real herdr-core.
  */
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
+import { readWorld, writeWorld } from "./world-file.mjs";
 
 if (process.argv[2] !== "connect") {
   process.stderr.write("fake hc: only `connect`\n");
@@ -25,7 +27,7 @@ const logFile = process.env.FAKE_HC_LOG;
 const METHODS = ["hello", "terminal.list", "terminal.get", "terminal.read", "terminal.send", "terminal.keys", "terminal.interrupt", "terminal.put", "terminal.attach", "events.subscribe"];
 const FEATURES = ["framed", "attach", "events", "status", "automatic_input"];
 
-const world = () => JSON.parse(readFileSync(stateFile, "utf8"));
+const world = () => readWorld(stateFile);
 let framed = false;
 const frame = (channel, kind, payload) => {
   const head = Buffer.alloc(9);
@@ -51,7 +53,7 @@ function setComposer(address, composer, status = [], onlyIfShown = false) {
   if (at === -1 && onlyIfShown) return;
   if (at !== -1) lines.splice(at, 1);
   state.screens = { ...state.screens, [address]: [...lines.filter((line) => line !== ""), ...status, `╰─ ${composer}`].join("\n") };
-  writeFileSync(stateFile, JSON.stringify(state));
+  writeWorld(stateFile, state);
 }
 
 function pasted(address, text) {
@@ -123,7 +125,7 @@ function onCall(line) {
       const queue = state.screenSeq?.[params.terminal];
       if (Array.isArray(queue) && queue.length > 0) {
         const text = queue.shift();
-        writeFileSync(stateFile, JSON.stringify(state));
+        writeWorld(stateFile, state);
         return ok({ text, complete: true, how: "screen" });
       }
       return ok({ text: state.screens?.[params.terminal] ?? "", complete: true, how: "screen" });
@@ -159,12 +161,7 @@ function onCall(line) {
       let last = new Map(state.terminals.map((terminal) => [terminal.address, JSON.stringify(terminal)]));
       clearInterval(watching);
       watching = setInterval(() => {
-        let now;
-        try {
-          now = world();
-        } catch {
-          return;
-        }
+        const now = world();
         if (now.down === true) process.exit(1);
         const next = new Map(now.terminals.map((terminal) => [terminal.address, JSON.stringify(terminal)]));
         for (const [address, text] of next) {
