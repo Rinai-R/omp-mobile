@@ -153,6 +153,21 @@ A session in a herdr terminal is not run by the daemon, so its omp has no RPC ch
 
 An approval that is not answerable (provider safety checks, `tools.restrictedFolders`) stays a terminal dialog answered with keys. With an older OMP, or without the plugin in that omp, nothing is listed and every dialog is answered with keys.
 
+## Input into a herdr session
+
+A herdr session's prompt is typed into the terminal (`terminal.send`, which waits for the owner's draft). Photos and model changes go in the same way, as the owner would do them there:
+
+- **Photos** (herdr-core 0.1.23 or later; otherwise the session reports `images: false`):
+  - Each must be a whole image of the type the phone names: the header omp recognises it by (PNG signature, JPEG SOI, GIF87a/89a, RIFF…WEBP) and its end (PNG's IEND, JPEG's EOI, GIF's trailer, WebP's RIFF length). It must also be at most 8 MB, herdr's limit for one `terminal.put`. Anything else is refused before anything goes in.
+  - Each photo lands beside the terminal (`terminal.put`, in a folder herdr removes with the terminal), then its path is pasted into omp's composer without Enter. The paste goes through a short-lived framed `hc connect`, attached passively (`resumed`) and sent as automatic input, so it neither resizes the terminal nor counts as the owner typing.
+  - The daemon then watches omp's input line (the screen's last `╰─` line) until it has changed since before the paste and shows one image chip (`<icon> #n`) per photo. Before the paste that line may hold omp's own text: its predicted next prompt after a turn (`composer.predictions`, on by default), or a hint on a fresh start. The paste replaces it, and a `#n` in it is not counted while the line is unchanged. The prompt fails if omp shows a paste failure that was not on screen before (`Pasted path is not a supported image`, `Image not found at …`, `Failed to read pasted image path`, `Image file too large: …`, `Unsupported pasted image format …`), if the path shows as text on the line, or after 30 s. On failure the daemon clears the line with Ctrl+U and sends nothing; the phone gets omp's reason. Nobody types in that terminal while the phone drives it (see below), so there is no draft of the owner's to lose.
+  - Once attached, the text goes in with `terminal.send` (Enter alone for a photo without text). Nothing is pasted while omp shows a dialog.
+  - The paste does not wait for a draft: while the phone drives a terminal, the owner is not typing in it, so a draft in that terminal is out of scope (owner's decision, review #422).
+  - Left open: when omp cannot read a pasted image (its file vanished, or bytes that pass the checks above fail omp's decode), a local omp first tries the computer's clipboard (`#tryPasteClipboardImage`). If an image is on it, that image attaches with no status, and the daemon cannot tell it from the phone's. The checks above rule out the bytes the app could plausibly send wrong; herdr removes the file only with its terminal.
+- **Model and thinking level:** the list comes from a short-lived `omp --mode rpc-ui --no-session` in the session's folder (`get_available_models`, as a phone-started session lists it), and the levels from the current model's efforts. A choice is typed as `/model <provider>/<id>` or `/effort <level>`, only while omp is not working or asking, and is done once the session file records the `model_change` or `thinking_level_change`. If none comes within 8 s, the phone gets the reason omp showed for this command (`Unknown model: …`, `No API key for …`): of the refusals on screen after it, those beyond the copies already there before it was typed, preferring one that names the model or level.
+
+Input into one terminal goes one at a time, so a photo's paste and its text never interleave with another prompt or command.
+
 ## Notifications
 
 `GET /events` streams attention frames, one per line of `data:`:

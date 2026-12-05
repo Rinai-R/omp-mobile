@@ -6,11 +6,17 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 - Files reach the chat only when the agent sends them: ask for one ("send me the report", "send me a screenshot") and the agent calls the new `send_to_phone` tool (every omp the omp-mobile plugin loads into has it, herdr terminals included). A picture shows in the chat; anything else is a card that opens the file, shares it or saves it to the phone. Writing, editing or naming a file no longer puts a card under the reply; a write step's details still offer the files it wrote. The chat header's files sheet now lists what was sent. Needs omp-mobile updated on the computer; an older daemon shows no files button.
 - Pictures in a chat open in a full-screen viewer: pinch or double-tap to zoom, drag a zoomed picture, swipe between the chat's pictures, drag down to close. Save a picture to the phone (Pictures/OMP), share it or copy it.
+- A session in a herdr terminal takes photos: they land beside the terminal and go into omp's own composer, as a pasted screenshot does, then your text is sent with them. A photo omp cannot attach is reported on the phone and nothing is sent. Needs herdr-core 0.1.23 or later.
+- A session in a herdr terminal can switch its model and thinking level from the phone, as `/model` and `/effort` typed there once omp is idle. The list is the one a session started from the phone offers. A switch omp refuses shows its reason.
+- Errors at the top of a chat sit on an opaque card with a shadow, readable in light and dark, instead of a see-through strip over the messages.
 
 ### 中文
 
 - 文件只在代理主动发送时出现在对话里：跟代理说要哪个文件（「把报告发我」「截个图发我」），它会调用新的 `send_to_phone` 工具（omp-mobile 插件加载到的每个 omp 都有，herdr 终端里的也是）。图片直接显示在对话里，其他文件是一张卡片，可打开、分享或保存到手机。写入、修改或在回复里提到文件不再在回复下面出现卡片；写文件那一步的详情里仍可下载它写的文件。对话标题栏的文件列表改为列出已发送的文件。需要在电脑上更新 omp-mobile；旧版 daemon 不显示文件按钮。
 - 对话里的图片可全屏查看：双指或双击缩放、拖动放大后的图片、左右切换对话里的图片、下滑关闭；可保存到手机（Pictures/OMP）、分享或复制。
+- herdr 终端里的会话可以发图片了：图片先放到终端旁边，再像粘贴截图一样进入 omp 自己的输入框，然后连同文字一起发出。omp 挂不上的图片会在手机上报错，什么都不发。需要 herdr-core 0.1.23 或更新版本。
+- herdr 终端里的会话可以在手机上换模型和思考等级，等 omp 空闲时在终端里执行 `/model` 和 `/effort`。可选模型与手机新建的会话一致；omp 拒绝切换时会显示原因。
+- 对话页顶部的错误提示改为带阴影的不透明卡片，浅色和深色模式下都看得清，不再是压在消息上的透明条。
 
 ## v0.9.1
 

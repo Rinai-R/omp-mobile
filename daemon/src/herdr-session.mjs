@@ -8,7 +8,13 @@
  *   message; no word-by-word stream without the omp-mobile extension).
  * - Running or not: herdr's status for the terminal (omp reports it).
  * - Input: `terminal.send`, which waits for the owner's draft; a stop is
- *   `terminal.interrupt`.
+ *   `terminal.interrupt`. Photos go beside the terminal (`terminal.put`) and
+ *   their paths are pasted into omp's composer first: omp attaches a pasted
+ *   image path as that image, and holds the text and Enter that follow until
+ *   it has. The owner is not typing in that terminal while the phone drives it
+ *   (the paste does not wait for a draft). A model or thinking-level change is
+ *   omp's own `/model` or `/effort`, typed while omp is idle; the session file
+ *   then records it.
  * - A dialog (tool approval, a question): its screen text, answered with
  *   keys, and only while that same dialog is still up.
  * - A tool approval the omp-mobile plugin in that omp lists (OMP 19.4.3 and
@@ -36,12 +42,23 @@ const SETTLE_MS = 150;
 const SETTLE_READS = 12;
 /** Where model and thinking-level changes are looked for when the session opens. */
 const SETTINGS_TAIL_BYTES = 4 * 1024 * 1024;
+/** How long a typed `/model` or `/effort` gets to show up in the session file. */
+const COMMAND_WAIT_MS = 8_000;
+/** A photo's file name beside the terminal ends in the extension omp knows the image by. */
+const PHOTO_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+/** herdr's `terminal.put` takes at most this many bytes per file (herdr-core `put.rs` `MAX_BYTES`, 8 << 20). */
+export const MAX_PUT_BYTES = 8 << 20;
+/** How long omp gets to attach pasted photos (an 8 MB one takes about 5 s). */
+const ATTACH_WAIT_MS = 30_000;
+const ATTACH_POLL_MS = 150;
+/** What omp shows when a pasted image path did not attach (`#pasteImagePath`'s statuses): the reason the phone is shown. */
+const PASTE_FAILURE = /(Pasted path is not a supported image|Image not found at [^\n]*|Failed to read pasted image path|Image file too large: [^\n]*|Unsupported pasted image format[^\n]*)/g;
+/** What omp shows when `/model` or `/effort` changed nothing (its `showError` texts): the reason the phone is shown. */
+const COMMAND_FAILURE = /(Unknown model: [^\n]*|No API key for [^\n]*|Unknown thinking level: [^\n]*|[^\s│]+ has no adjustable thinking level\.)/g;
+const BLOCKED = "omp is waiting for an answer in the terminal; answer it first.";
 
 /** The keys a phone may press in a terminal dialog: moving, choosing, answering yes/no, leaving. */
 const DIALOG_KEYS = new Set(["enter", "esc", "up", "down", "left", "right", "tab", "shift+tab", "space", "backspace", "y", "n", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
-
-/** What the phone may do in such a session, as `state.capabilities` and the session summary say. */
-export const HERDR_CAPABILITIES = Object.freeze({ stream: "message", models: false, images: false, approvals: "keys" });
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -107,17 +124,28 @@ function settingsOf(file) {
   return settings;
 }
 
+/** Apply one session-file line to `settings`; returns the kind of setting it changed, if any. */
 function applySetting(settings, line) {
-  if (!line.includes("_change")) return;
+  if (!line.includes("_change")) return undefined;
   let entry;
   try {
     entry = JSON.parse(line);
   } catch {
-    return;
+    return undefined;
   }
-  if (entry?.type === "model_change") settings.model = modelFrom(entry.model) ?? settings.model;
-  if (entry?.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") settings.thinkingLevel = entry.thinkingLevel;
+  if (entry?.type === "model_change") {
+    settings.model = modelFrom(entry.model) ?? settings.model;
+    return "model";
+  }
+  if (entry?.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") {
+    settings.thinkingLevel = entry.thinkingLevel;
+    return "thinking";
+  }
+  return undefined;
 }
+
+/** `provider/id` as omp names a model; an id alone when no provider is known. */
+const modelSpec = (model) => (model === undefined ? undefined : model.provider === undefined ? model.id : `${model.provider}/${model.id}`);
 
 export class HerdrSession extends EventEmitter {
   /**
@@ -128,12 +156,14 @@ export class HerdrSession extends EventEmitter {
    * @param {string} options.sessionId
    * @param {string} options.sessionFile
    * @param {() => Promise<boolean | undefined>} [options.owns] whether that omp still has this session (undefined: cannot tell)
+   * @param {() => Promise<object[]>} options.listModels the models omp here may switch to, as the phone lists them
    * @param {(error: unknown) => void} [options.log] where a failed look at the files is reported
    */
   constructor(options) {
     super();
     this.via = "herdr";
-    this.capabilities = HERDR_CAPABILITIES;
+    // Photos need a herdr that can paste into its terminals.
+    this.capabilities = Object.freeze({ stream: "message", models: true, images: options.herdr.canPaste, approvals: "keys" });
     this.herdr = options.herdr;
     this.address = options.address;
     this.pid = options.pid;
@@ -141,6 +171,17 @@ export class HerdrSession extends EventEmitter {
     this.sessionFile = options.sessionFile;
     this.owns = options.owns;
     this.log = options.log ?? ((error) => console.error(error));
+    this.listModels = options.listModels;
+    /** How long a typed `/model` or `/effort` gets to show up in the session file. */
+    this.commandWaitMs = COMMAND_WAIT_MS;
+    /** How long omp gets to attach pasted photos. */
+    this.attachWaitMs = ATTACH_WAIT_MS;
+    /** The models last listed, for the thinking levels of the current one. */
+    this.models = undefined;
+    /** Input into the terminal, one at a time: a photo's paste and its text must not interleave with another's. */
+    this.typing = Promise.resolve();
+    /** Setting changes read from the session file since the session opened, by kind. */
+    this.changes = { model: 0, thinking: 0 };
     /** Open terminal dialogs and listed approvals, as the phone sees them (`extensionRequests`, as an RpcSession has). */
     this.extensionRequests = new Map();
     /** Per terminal dialog: what must still hold for its keys to go in. */
@@ -349,7 +390,8 @@ export class HerdrSession extends EventEmitter {
     this.partial = lines.pop() ?? "";
     for (const line of lines) {
       if (line.trim() === "") continue;
-      applySetting(this.settings, line);
+      const changed = applySetting(this.settings, line);
+      if (changed !== undefined) this.changes[changed] += 1;
       let entry;
       try {
         entry = JSON.parse(line);
@@ -409,16 +451,87 @@ export class HerdrSession extends EventEmitter {
     return { messages: read?.messages ?? [], base: read?.base ?? 0 };
   }
 
-  /** Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared. */
+  /** One input into the terminal at a time, in the order asked. */
+  exclusive(work) {
+    const run = this.typing.then(work, work);
+    this.typing = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared.
+   * Photos go first, pasted as their paths: omp attaches them and holds the text and its Enter until it has.
+   * @param {string} text
+   * @param {{type: "image", data: string, mimeType: string}[]} [images]
+   */
   async prompt(text, images = []) {
-    if (images.length > 0) throw new Error("Images need the omp-mobile extension in that terminal's omp (update omp-mobile there).");
-    this.ensureOmp();
-    try {
-      return await this.herdr.send(this.address, text);
-    } catch (error) {
-      if (error?.kind === "blocked") throw new Error("omp is waiting for an answer in the terminal; answer it first.");
-      throw error;
+    if (images.length > 0 && !this.capabilities.images) {
+      throw new Error("This computer's herdr-core cannot paste photos into its terminals. Update it there (hc update), then open the session again.");
     }
+    for (const [index, image] of images.entries()) {
+      if (Buffer.byteLength(image.data, "base64") > MAX_PUT_BYTES) throw new Error(`photo ${index + 1}: herdr takes photos up to 8 MB`);
+      const problem = imageProblem(Buffer.from(image.data, "base64"), image.mimeType);
+      if (problem !== undefined) throw new Error(`photo ${index + 1}: ${problem}`);
+    }
+    return this.exclusive(async () => {
+      const terminal = this.ensureOmp();
+      try {
+        if (images.length > 0) {
+          // Pasted into a dialog, a path would answer it: photos only go to omp's composer.
+          if (terminal.status?.state === "blocked") throw Object.assign(new Error(BLOCKED), { kind: "blocked" });
+          await this.pastePhotos(images);
+          // Without text, Enter alone sends the photos waiting in the composer.
+          if (text.trim() === "") return await this.herdr.keys(this.address, ["enter"]);
+        }
+        return await this.herdr.send(this.address, text);
+      } catch (error) {
+        if (error?.kind === "blocked") throw new Error(BLOCKED);
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Put the photos beside the terminal, paste their paths into omp's composer, and see them attach: one image
+   * chip each (`<icon> #n`). A photo omp did not attach leaves its path as text, with a status saying why; then
+   * the composer is cleared and nothing is sent. Nobody types in the terminal while the phone drives it (owner's
+   * decision), so the composer holds only omp's own prediction or hint, which the paste replaces.
+   */
+  async pastePhotos(images) {
+    const before = await this.herdr.screen(this.address);
+    // The line as it was: a prediction may hold `#n` of its own, so chips count only once the line changed.
+    const composerBefore = composerOf(before);
+    const shown = [...before.matchAll(PASTE_FAILURE)].map((match) => match[1].trim());
+    const stamp = Date.now();
+    const ours = (composer) => composer.includes(`omp-mobile-${stamp}-`);
+    const paths = [];
+    for (const [index, image] of images.entries()) {
+      paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
+    }
+    // One paste per photo: a single path is an image to omp even when its folder has spaces.
+    await this.herdr.paste(this.address, paths);
+    let failure;
+    const deadline = Date.now() + this.attachWaitMs;
+    for (;;) {
+      const screen = await this.herdr.screen(this.address);
+      const composer = composerOf(screen);
+      const reason = freshReason(shown, [...screen.matchAll(PASTE_FAILURE)].map((match) => match[1].trim()), "");
+      if (reason !== undefined) failure = reason;
+      else if (ours(composer)) failure = "omp took the photo's path as text";
+      else if (composer !== composerBefore && chipsIn(composer) >= images.length) return;
+      else if (Date.now() > deadline) failure = "omp did not attach it in time";
+      if (failure !== undefined) break;
+      await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
+    }
+    await this.herdr.keys(this.address, ["ctrl+u"]);
+    // Cleared: no path of this paste and no chip it added (omp may show its prediction or hint again).
+    let cleared = false;
+    for (let look = 0; look < 7 && !cleared; look += 1) {
+      if (look > 0) await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
+      const composer = composerOf(await this.herdr.screen(this.address));
+      cleared = !ours(composer) && chipsIn(composer) <= chipsIn(composerBefore);
+    }
+    throw new Error(`omp could not attach the photo: ${failure.replace(/\.$/, "")}.${cleared ? "" : " Its path is still in the terminal's input box; clear it there."}`);
   }
 
   async abort() {
@@ -486,20 +599,76 @@ export class HerdrSession extends EventEmitter {
     throw new Error("a herdr session lists subagents from its files");
   }
 
+  /** The models omp here may switch to: what a session's own omp lists. */
   async availableModels() {
-    throw new Error("Switching models in a terminal session needs the omp-mobile extension there.");
+    this.models = await this.listModels();
+    return this.models;
   }
 
-  async setModel() {
-    throw new Error("Switching models in a terminal session needs the omp-mobile extension there.");
+  /**
+   * Switch the terminal's omp to another model with its `/model`, as the owner would type it.
+   * @param {string} provider
+   * @param {string} modelId
+   */
+  async setModel(provider, modelId) {
+    const spec = `${provider}/${modelId}`;
+    if (provider === "" || modelId === "" || /\s/.test(spec)) throw Object.assign(new Error("not a model"), { status: 400 });
+    return this.command(`/model ${spec}`, "model", "switch the model", spec);
   }
 
+  /** The levels of the current model, from the model list: off, then its efforts. */
   async availableThinkingLevels() {
-    return { levels: [] };
+    // A switch still going in decides which model's levels these are.
+    await this.typing;
+    const current = modelSpec(this.settings.model);
+    const model = (this.models ?? (await this.availableModels())).find((item) => `${item.provider}/${item.id}` === current);
+    return { levels: model === undefined ? [] : ["off", ...(model.efforts ?? [])] };
   }
 
-  async setThinkingLevel() {
-    throw new Error("Changing the thinking level in a terminal session needs the omp-mobile extension there.");
+  /** Set the thinking level with omp's `/effort`. */
+  async setThinkingLevel(level) {
+    if (!/^[a-z]+$/.test(level)) throw Object.assign(new Error("not a thinking level"), { status: 400 });
+    // omp records only a change: the level it has needs nothing typed.
+    if (level === this.settings.thinkingLevel) return this.getState();
+    return this.command(`/effort ${level}`, "thinking", "change the thinking level", level);
+  }
+
+  /**
+   * Type an omp command while omp is idle, then wait until the session file records the change it makes.
+   * A command omp refuses changes nothing: the reason it showed for this command, if any, is the error.
+   * @param {string} text
+   * @param {"model" | "thinking"} kind
+   * @param {string} what for the error, `switch the model`
+   * @param {string} subject what the command names (the model or level), as omp's reason repeats it
+   */
+  command(text, kind, what, subject) {
+    return this.exclusive(async () => {
+      const terminal = this.ensureOmp();
+      const state = terminal.status?.state;
+      if (state === "working" || state === "blocked") throw new Error(`omp is busy in the terminal; ${what} once it is idle.`);
+      this.readAppended();
+      const before = this.changes[kind];
+      // The reasons on screen now are older commands': only one shown after this command is its own.
+      const shown = await this.reasonsOnScreen();
+      await this.herdr.send(this.address, text);
+      const deadline = Date.now() + this.commandWaitMs;
+      while (Date.now() < deadline) {
+        this.readAppended();
+        if (this.changes[kind] > before) return this.getState();
+        await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      }
+      const reason = freshReason(shown, (await this.reasonsOnScreen()) ?? [], subject);
+      throw new Error(`omp did not ${what}${reason ? `: ${reason}` : "; look at the terminal."}`);
+    });
+  }
+
+  /** omp's refusals on the screen, top to bottom; undefined when the screen cannot be read. */
+  async reasonsOnScreen() {
+    try {
+      return [...(await this.herdr.screen(this.address)).matchAll(COMMAND_FAILURE)].map((match) => match[1].trim());
+    } catch {
+      return undefined;
+    }
   }
 
   detach() {
@@ -537,4 +706,80 @@ export class HerdrSession extends EventEmitter {
     }
     return "detached";
   }
+}
+
+/** What is typed in omp's composer, as far as its screen shows: its last line (`╰─ …`, the screen's last such line). */
+export function composerOf(screen) {
+  const line = screen.split("\n").findLast((row) => row.startsWith("╰─"));
+  return line === undefined ? "" : line.slice("╰─".length).trim();
+}
+
+/** The attachment chips (`<icon> #n`) on a composer line. */
+const chipsIn = (composer) => (composer.match(/#\d+/g) ?? []).length;
+
+const startsWith = (bytes, offset, ...values) => bytes.length >= offset + values.length && values.every((value, index) => bytes[offset + index] === value);
+const ascii = (text) => [...Buffer.from(text, "latin1")];
+
+/**
+ * The photo types a prompt carries (`promptImages` takes only these), as omp recognises each by its header
+ * (`readImageMetadata`: PNG signature, JPEG SOI, GIF87a/89a, RIFF…WEBP), and where a whole file ends (PNG's IEND,
+ * JPEG's EOI, GIF's trailer, WebP's RIFF length).
+ */
+const FORMATS = {
+  "image/png": {
+    name: "PNG",
+    header: (bytes) => startsWith(bytes, 0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    whole: (bytes) => bytes.length >= 20 && startsWith(bytes, bytes.length - 8, ...ascii("IEND")),
+  },
+  "image/jpeg": {
+    name: "JPEG",
+    header: (bytes) => startsWith(bytes, 0, 0xff, 0xd8, 0xff),
+    // Some encoders pad after the end marker: it need not be the last two bytes.
+    whole: (bytes) => bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) > 2,
+  },
+  "image/gif": {
+    name: "GIF",
+    header: (bytes) => startsWith(bytes, 0, ...ascii("GIF87a")) || startsWith(bytes, 0, ...ascii("GIF89a")),
+    whole: (bytes) => bytes[bytes.length - 1] === 0x3b,
+  },
+  "image/webp": {
+    name: "WebP",
+    header: (bytes) => startsWith(bytes, 0, ...ascii("RIFF")) && startsWith(bytes, 8, ...ascii("WEBP")),
+    whole: (bytes) => bytes.readUInt32LE(4) + 8 <= bytes.length,
+  },
+};
+
+/**
+ * Why `bytes` are not a whole image of `mimeType`, or undefined when they are. omp takes a pasted path whose header
+ * it does not recognise as text, and may fall back to the computer's clipboard image; a cut-short file fails its
+ * decode and falls back the same way. So neither is pasted.
+ * @param {Buffer} bytes
+ * @param {"image/png" | "image/jpeg" | "image/gif" | "image/webp"} mimeType
+ */
+export function imageProblem(bytes, mimeType) {
+  const format = FORMATS[mimeType];
+  if (!format.header(bytes)) return `not a ${format.name} image`;
+  return format.whole(bytes) ? undefined : `the ${format.name} image is cut short`;
+}
+
+/**
+ * The refusal a command got: among those on screen after it, the ones beyond what was there before (an
+ * identical older one counts once per copy), the last naming `subject`, else the last. Undefined when omp
+ * showed nothing new. When the screen before could not be read, only one naming `subject` counts.
+ * @param {string[] | undefined} before
+ * @param {string[]} after
+ * @param {string} subject
+ */
+export function freshReason(before, after, subject) {
+  if (before === undefined) return after.findLast((reason) => reason.includes(subject));
+  const left = new Map();
+  for (const reason of before) left.set(reason, (left.get(reason) ?? 0) + 1);
+  // Older copies are higher up: the first ones in `after` are the ones that were there.
+  const fresh = after.filter((reason) => {
+    const old = left.get(reason) ?? 0;
+    if (old === 0) return true;
+    left.set(reason, old - 1);
+    return false;
+  });
+  return fresh.findLast((reason) => reason.includes(subject)) ?? fresh.at(-1);
 }
