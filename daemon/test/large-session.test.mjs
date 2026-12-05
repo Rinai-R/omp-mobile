@@ -271,8 +271,11 @@ test("a file the phone sends in parts is saved on the computer and its path told
 
     assert.equal((await api("POST", "/sessions/big-session/uploads", { name: "huge.bin", size: 100 * 1024 * 1024 + 1 })).status, 413);
     const empty = await api("POST", "/sessions/big-session/uploads", { name: "empty.txt", size: 0, mimeType: "text/plain" });
+    assert.equal(existsSync(join(dir, "uploads", ".partial", empty.body.id)), true);
     assert.equal((await api("DELETE", `/sessions/big-session/uploads/${empty.body.id}`)).status, 200);
+    assert.equal(existsSync(join(dir, "uploads", ".partial", empty.body.id)), false, "the phone removed it: its partial goes");
     assert.equal((await api("DELETE", `/sessions/big-session/uploads/${empty.body.id}`)).status, 404, "a cancelled upload is gone");
+    assert.equal((await api("POST", "/sessions/big%E0%A4%A/uploads", { name: "x", size: 1 })).status, 400, "a malformed escape is the request's fault, not a 500");
 
     // A deleted session's files go with it.
     assert.equal((await api("DELETE", "/sessions/big-session")).status, 200);

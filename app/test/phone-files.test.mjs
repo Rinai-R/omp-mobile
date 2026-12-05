@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEvent, localUserMessage, snapshotItems } from "../src/messages.ts";
 import { FILES_HEADER, splitPhoneFiles } from "../src/phoneFiles.ts";
-import { decodedBytes, MAX_FILE_BYTES, tooLarge, uploadFile } from "../src/uploads.ts";
+import { decodedBytes, knownSize, MAX_FILE_BYTES, tooLarge, unreadableFiles, uploadFile } from "../src/uploads.ts";
 
 const note = (paths) => [FILES_HEADER, ...paths.map(([path, size, type]) => `- ${path} (${size} bytes, ${type})`)].join("\n");
 const pdf = ["/Users/me/.omp-mobile/uploads/s1/20261205-143000-季度 报告.pdf", 2_400_000, "application/pdf"];
@@ -123,4 +123,15 @@ test("a file goes to the computer in parts of the size it asks for, in order", a
   );
   await new Promise((resolveWait) => setTimeout(resolveWait, 0));
   assert.deepEqual(stopped.calls.filter((call) => call[1] === "/sessions/s1/uploads/u1").map((call) => call[0]), ["POST", "DELETE"]);
+});
+
+test("a file whose size the phone cannot read is not attached, and the phone says so", () => {
+  assert.equal(knownSize(1234, undefined), 1234, "the picker's size");
+  assert.equal(knownSize(0, undefined), 0, "a real empty file goes");
+  assert.equal(knownSize(undefined, { exists: true, size: 99 }), 99, "else the file system's");
+  assert.equal(knownSize(undefined, { exists: false }), undefined);
+  assert.equal(knownSize(undefined, { exists: true }), undefined);
+  assert.equal(knownSize(undefined, undefined), undefined, "the file system could not tell: not sent as 0 bytes");
+  assert.equal(unreadableFiles([]), undefined);
+  assert.match(unreadableFiles(["a.pdf", "b.zip"]), /^a\.pdf, b\.zip: the phone could not read its size/);
 });

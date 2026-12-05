@@ -388,6 +388,7 @@ export const en = {
   "attachments.unreadable": "The photo could not be read.",
   "attachments.cameraOff": "Camera access is off for OMP Mobile. Turn it on in the system settings to take a photo.",
   "attachments.tooLarge": "{names}: larger than {limit}. Files up to {limit} can be sent.",
+  "attachments.unreadableFile": "{names}: the phone could not read its size, so it was not attached. Try picking it again, or from another app.",
   "attachments.uploading": "Uploading {progress}",
   "attachments.uploadFailed": "Upload failed: {reason}",
   "attachments.fileA11y": "File sent from the phone: {name}, {size}",

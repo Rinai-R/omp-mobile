@@ -1271,8 +1271,9 @@ class Daemon {
       }
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
-      const status = typeof error?.status === "number" ? error.status : 500;
-      // A refusal the API defines (404, 409, 410) is an answer; anything else is a failure worth keeping.
+      // A malformed `%` escape in a path segment (`decodeURIComponent`) is the request's fault.
+      const status = typeof error?.status === "number" ? error.status : error instanceof URIError ? 400 : 500;
+      // A refusal the API defines (400, 404, 409, 410) is an answer; anything else is a failure worth keeping.
       if (status >= 500) this.log(error);
       sendJson(res, status, errorBody(error));
     }

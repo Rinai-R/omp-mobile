@@ -33,6 +33,17 @@ export function decodedBytes(base64: string): number {
   return (base64.length / 4) * 3 - padding;
 }
 
+/** A picked file's size: the picker's, else the file system's; undefined when neither knows it (it is not sent). */
+export function knownSize(picked: number | undefined, info: { exists: boolean; size?: number } | undefined): number | undefined {
+  if (picked !== undefined) return picked;
+  return info?.exists === true && typeof info.size === "number" ? info.size : undefined;
+}
+
+/** What the phone says of files whose size it could not read; undefined when there are none. */
+export function unreadableFiles(names: readonly string[]): string | undefined {
+  return names.length === 0 ? undefined : t("attachments.unreadableFile", { names: names.join(t("common.listSeparator")) });
+}
+
 /** The files of a pick the daemon would refuse for their size, as the message that names them; undefined when none. */
 export function tooLarge(files: readonly UploadFile[]): string | undefined {
   const names = files.filter((file) => file.size > MAX_FILE_BYTES).map((file) => file.name);

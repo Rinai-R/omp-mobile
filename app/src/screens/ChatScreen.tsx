@@ -22,7 +22,7 @@ import { FILES_FEATURE, FORK_FEATURE, HttpError, PROMPT_FILES_FEATURE, SENT_FILE
 import { attachHead, heldOfWindow, mergeWindow, type Held, type TranscriptWindow } from "../cache";
 import { t } from "../i18n/index.ts";
 import { MAX_ATTACHMENTS, dropCopy, filePart, pickFiles, pickPhotos, type Attachment, type FileAttachment } from "../attachments";
-import { MAX_FILE_BYTES, cancelUpload, tooLarge, uploadFile, type UploadState } from "../uploads";
+import { MAX_FILE_BYTES, cancelUpload, tooLarge, unreadableFiles, uploadFile, type UploadState } from "../uploads";
 import { queueApproval, resolveApproval } from "../approvalQueue";
 import { forgetApprovalDraft } from "../approvalDrafts";
 import type { ApprovalAnswer } from "../types";
@@ -767,9 +767,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
       const room = MAX_ATTACHMENTS - attachments.length;
       if (source === "file") {
         void pickFiles(room)
-          .then((picked) => {
-            const large = tooLarge(picked);
-            if (large !== undefined) setError(large);
+          .then(({ files: picked, unreadable }) => {
+            const refusal = [unreadableFiles(unreadable), tooLarge(picked)].filter((text) => text !== undefined).join("\n");
+            if (refusal !== "") setError(refusal);
             const fitting = picked.filter((file) => file.size <= MAX_FILE_BYTES);
             for (const file of picked) if (file.size > MAX_FILE_BYTES) dropCopy(file.uri);
             if (fitting.length === 0) return;

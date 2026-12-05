@@ -4,7 +4,7 @@ import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { mimeType } from "./files";
 import { t } from "./i18n/index.ts";
-import type { UploadState } from "./uploads";
+import { knownSize, type UploadState } from "./uploads";
 
 /** A photo attached to the message being written: a preview and the bytes that will be sent. */
 export interface PhotoAttachment {
@@ -101,16 +101,24 @@ export async function pickPhotos(source: "library" | "camera", room: number): Pr
 
 /**
  * Let the user pick any files on the phone (a PDF, a document, a zip, code)
- * with the system's picker. Resolves to them, not yet sent; empty when they cancelled.
+ * with the system's picker: the ones to send, not yet sent, and the names of
+ * those whose size could not be read (not sent: the computer would get them
+ * empty). Both empty when they cancelled.
  */
-export async function pickFiles(room: number): Promise<FileAttachment[]> {
-  if (room <= 0) return [];
+export async function pickFiles(room: number): Promise<{ files: FileAttachment[]; unreadable: string[] }> {
+  if (room <= 0) return { files: [], unreadable: [] };
   const result = await DocumentPicker.getDocumentAsync({ type: "*/*", multiple: room > 1, copyToCacheDirectory: true });
-  if (result.canceled) return [];
+  if (result.canceled) return { files: [], unreadable: [] };
   const files: FileAttachment[] = [];
+  const unreadable: string[] = [];
   for (const asset of result.assets.slice(0, room)) {
-    const info = asset.size === undefined ? await FileSystem.getInfoAsync(asset.uri) : undefined;
-    const size = asset.size ?? (info?.exists === true ? info.size : 0);
+    const info = asset.size === undefined ? await FileSystem.getInfoAsync(asset.uri).catch(() => undefined) : undefined;
+    const size = knownSize(asset.size, info);
+    if (size === undefined) {
+      unreadable.push(asset.name);
+      dropCopy(asset.uri);
+      continue;
+    }
     counter += 1;
     files.push({
       kind: "file",
@@ -123,7 +131,7 @@ export async function pickFiles(room: number): Promise<FileAttachment[]> {
       upload: { phase: "uploading", received: 0 },
     });
   }
-  return files;
+  return { files, unreadable };
 }
 
 /** How `uploadFile` reads a picked file: `length` bytes from `position`, as base64. */

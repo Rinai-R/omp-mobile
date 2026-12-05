@@ -39,7 +39,6 @@ const NAME_BYTES = 200;
 const PARTIAL = ".partial";
 /** A session's directory name: its id, which omp and this daemon make of these characters. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const UPLOAD_ID = /^[a-f0-9]{24}$/;
 /** A MIME type as the phone's picker reports it; anything else is sent as octet-stream. */
 const MIME = /^[A-Za-z0-9][\w.+-]{0,63}\/[A-Za-z0-9][\w.+-]{0,127}$/;
 
@@ -165,7 +164,7 @@ export class Uploads {
 
   /** An upload of `sessionId`, or a 404. */
   upload(sessionId, id) {
-    const upload = UPLOAD_ID.test(id) ? this.pending.get(id) : undefined;
+    const upload = this.pending.get(id);
     if (upload === undefined || upload.sessionId !== sessionId) throw refused(404, "unknown upload");
     return upload;
   }
@@ -207,7 +206,8 @@ export class Uploads {
    */
   claim(sessionId, ids) {
     if (ids === undefined || ids === null) return { files: [], commit() {}, release() {} };
-    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) throw new Error("files must be a list of upload ids");
+    // A non-string id matches no upload below and is refused there.
+    if (!Array.isArray(ids)) throw new Error("files must be a list of upload ids");
     if (ids.length > MAX_PROMPT_FILES) throw new Error(`at most ${MAX_PROMPT_FILES} files per message`);
     if (new Set(ids).size !== ids.length) throw new Error("a file is listed twice");
     const uploads = ids.map((id, index) => {

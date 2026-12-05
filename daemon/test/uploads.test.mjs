@@ -4,7 +4,7 @@
  * what is cleared away when.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -60,6 +60,7 @@ test("a claim names only finished uploads of its own session, each once", () => 
   assert.throws(() => uploads.claim("s2", [done]), /file 1: not uploaded to this session/);
   assert.throws(() => uploads.claim("s1", [done, done]), /listed twice/);
   assert.throws(() => uploads.claim("s1", "abc"), /list of upload ids/);
+  assert.throws(() => uploads.claim("s1", [42]), /file 1: not uploaded to this session/, "an id that is not a string matches no upload");
   assert.throws(() => uploads.claim("s1", Array.from({ length: 9 }, (_, index) => `${index}`)), /at most 8 files/);
   assert.deepEqual(uploads.claim("s1", undefined).files, []);
   assert.throws(() => uploads.open("../s1", { name: "x", size: 1 }), /invalid session id/);
@@ -83,6 +84,55 @@ test("released, an upload goes again; committed, it is gone", () => {
   assert.equal(readFileSync(taken.files[0].path, "utf8"), "abc");
   assert.deepEqual(readdirSync(join(root, ".partial")), []);
   assert.throws(() => uploads.claim("s1", [id]), /not uploaded/);
+});
+
+test("a cancelled upload's partial goes at once", () => {
+  const root = mkdtempSync(join(tmpdir(), "omp-mobile-uploads-"));
+  const uploads = new Uploads(root);
+  const { id } = uploads.open("s1", { name: "big.bin", size: 10 });
+  uploads.append("s1", id, { offset: 0, data: base64("12345") });
+  const { partial } = uploads.upload("s1", id);
+  assert.equal(existsSync(partial), true);
+  assert.throws(() => uploads.cancel("s2", id), /unknown upload/, "only its own session cancels it");
+  uploads.cancel("s1", id);
+  assert.equal(existsSync(partial), false, "not left on disk until the daemon restarts");
+  assert.throws(() => uploads.upload("s1", id), /unknown upload/);
+});
+
+test("what phones send is the owner's alone: folders 0700, files 0600", () => {
+  const root = join(mkdtempSync(join(tmpdir(), "omp-mobile-uploads-")), "uploads");
+  const uploads = new Uploads(root);
+  const id = uploaded(uploads, "a.txt", "abc");
+  const mode = (path) => statSync(path).mode & 0o777;
+  assert.equal(mode(root), 0o700);
+  assert.equal(mode(join(root, ".partial")), 0o700);
+  assert.equal(mode(uploads.upload("s1", id).partial), 0o600);
+  const claimed = uploads.claim("s1", [id]);
+  assert.equal(mode(join(root, "s1")), 0o700);
+  assert.equal(mode(claimed.files[0].path), 0o600);
+});
+
+test("an upload being sent, or sent again after a refusal, gets a fresh hour", () => {
+  const root = mkdtempSync(join(tmpdir(), "omp-mobile-uploads-"));
+  let now = Date.now();
+  const uploads = new Uploads(root, { now: () => now });
+  // A slow link: parts keep coming for longer than an hour in all.
+  const { id: slow } = uploads.open("s1", { name: "slow.bin", size: 3 });
+  for (const [offset, part] of ["a", "b", "c"].entries()) {
+    now += 50 * 60_000;
+    uploads.expire();
+    uploads.append("s1", slow, { offset, data: base64(part) });
+  }
+  assert.equal(uploads.upload("s1", slow).received, 3, "still there after 150 minutes of sending");
+  // Uploaded, then refused with its prompt: the phone may try again for another hour.
+  now += 50 * 60_000;
+  uploads.claim("s1", [slow]).release();
+  now += 50 * 60_000;
+  uploads.expire();
+  assert.ok(uploads.pending.has(slow));
+  now += 11 * 60_000;
+  uploads.expire();
+  assert.equal(uploads.pending.has(slow), false);
 });
 
 test("a claim that cannot place every file leaves none of them placed", () => {
