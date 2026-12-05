@@ -6,13 +6,15 @@
  * No real herdr-core is involved: the fake reads its world from a JSON file.
  */
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answerPath, approvalsPath, writeJson } from "../src/approval-bridge.mjs";
 import { Herdr } from "../src/herdr.mjs";
+import { freshReason } from "../src/herdr-session.mjs";
+import { inboxPath } from "../src/prompt-bridge.mjs";
 import { Daemon, SessionEntry } from "../src/server.mjs";
 import { EventEmitter } from "node:events";
 
@@ -285,15 +287,13 @@ test("a prompt is sent and a stop is an interrupt; never to a terminal that stop
     assert.deepEqual(fake.calls("terminal.send").map((call) => [call.params.terminal, call.params.text, call.params.force]), [["t1", "run the tests", undefined]]);
     await entry.rpc.abort();
     assert.deepEqual(fake.calls("terminal.interrupt").map((call) => call.params.terminal), ["t1"]);
-    await entry.rpc.prompt("look", [{ type: "image", data: "AA", mimeType: "image/png" }]);
-    assert.equal(fake.calls("terminal.put").length, 1, "a photo goes beside the terminal");
 
     fake.set((world) => {
       world.terminals[0].foreground = { pid: 4300, name: "zsh", argv: ["zsh"], cwd: "/tmp" };
     });
     await until(() => entry.closed, "the session to close once omp left the terminal");
     await assert.rejects(entry.rpc.prompt("rm -rf"), /not running omp/);
-    assert.equal(fake.calls("terminal.send").length, 2, "nothing typed into the shell");
+    assert.equal(fake.calls("terminal.send").length, 1, "nothing typed into the shell");
   } finally {
     await daemon.close();
   }
@@ -301,129 +301,190 @@ test("a prompt is sent and a stop is an interrupt; never to a terminal that stop
 
 const PNG = Buffer.from("not really a png, but bytes").toString("base64");
 
-test("a photo goes beside the terminal and its path is pasted into omp as no person's typing, then the text is sent", async () => {
-  const fake = fakeHerdr([omp("t1", 4242, { app: "omp", state: "done" }, { cols: 120, rows: 40 })]);
-  const { daemon } = daemonHeldBy(fake, 4242);
+/**
+ * The omp-mobile plugin as an interactive omp runs it (this test process stands in for that omp, so the
+ * terminal's omp is `process.pid`): `sent` records what it handed to OMP's `sendUserMessage`, `answer`
+ * decides how OMP takes each (resolve or reject), `started()` fires OMP's agent_start.
+ */
+async function fakePlugin(sessionFile, sessionId = "s1", answer = () => Promise.resolve()) {
+  const { default: ompMobile } = await import("../src/omp-extension.mjs");
+  const handlers = new Map();
+  const sent = [];
+  const timers = new Set();
+  const pi = {
+    on: (event, handler) => handlers.set(event, handler),
+    registerCommand: () => undefined,
+    sendUserMessage: (content) => {
+      sent.push(content);
+      return answer(content);
+    },
+  };
+  ompMobile(pi);
+  const ctx = {
+    mode: "tui",
+    sessionManager: { getSessionFile: () => sessionFile, getSessionId: () => sessionId },
+    setInterval: (fn, ms) => {
+      const timer = setInterval(fn, ms);
+      timers.add(timer);
+      return timer;
+    },
+    clearTimer: (timer) => clearInterval(timer),
+    isIdle: () => true,
+    ui: { notify: () => undefined },
+  };
+  handlers.get("session_start")({}, ctx);
+  return { sent, started: () => handlers.get("agent_start")({}, ctx), stop: () => timers.forEach((timer) => clearInterval(timer)) };
+}
+
+test("a phone's photos while the owner types in the terminal: one message sent from inside omp, nothing typed into the terminal", async () => {
+  const fake = fakeHerdr([omp("t1", process.pid, { app: "omp", state: "idle" })]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, process.pid);
+  const plugin = await fakePlugin(sessionFile);
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
     assert.equal(entry.state.capabilities.images, true, "the phone offers photos");
     assert.equal(entry.summary().capabilities.images, true);
+    const before = fake.calls().length;
     await entry.rpc.prompt("what is this?", [
       { type: "image", data: PNG, mimeType: "image/png" },
       { type: "image", data: PNG, mimeType: "image/jpeg" },
     ]);
-    const puts = fake.calls("terminal.put");
-    assert.deepEqual(
-      puts.map((call) => [call.params.terminal, call.params.name.replace(/\d{6,}/, "N"), call.params.data]),
+    // The owner's draft is in the terminal's composer: nothing may go there, typed, pasted or sent.
+    assert.deepEqual(fake.calls().slice(before).map((call) => call.method).filter((method) => method !== "terminal.get" && method !== "terminal.read"), []);
+    assert.deepEqual(plugin.sent, [
       [
-        ["t1", "omp-mobile-N-1.png", PNG],
-        ["t1", "omp-mobile-N-2.jpg", PNG],
+        { type: "text", text: "what is this?" },
+        { type: "image", data: PNG, mimeType: "image/png" },
+        { type: "image", data: PNG, mimeType: "image/jpeg" },
       ],
-    );
-    // Attached without taking the terminal over: its own size, joining passively.
-    const attach = fake.calls("terminal.attach")[0].params;
-    assert.deepEqual([attach.terminal, attach.cols, attach.rows, attach.resumed], ["t1", 120, 40, true]);
-    const paths = puts.map((call) => `/fake/files/t1/${call.params.name}`);
-    assert.deepEqual(fake.calls("input").map((call) => [call.params.terminal, call.params.kind, call.params.text]), [
-      ["t1", 6, paths.map((path) => `\x1b[200~${path}\x1b[201~`).join("")],
     ]);
-    // The paths went in before the text: the log is in the order herdr saw it.
-    const order = fake.calls().map((call) => call.method).filter((method) => method === "input" || method === "terminal.send");
-    assert.deepEqual(order, ["input", "terminal.send"]);
-    assert.equal(fake.calls("terminal.send")[0].params.text, "what is this?");
-
-    // A photo alone: Enter sends what waits in the composer.
+    // A photo alone is a message of its own too.
     await entry.rpc.prompt("  ", [{ type: "image", data: PNG, mimeType: "image/webp" }]);
-    assert.deepEqual(fake.calls("terminal.keys").map((call) => call.params.keys), [["enter"]]);
-    assert.equal(fake.calls("terminal.send").length, 1, "no empty text typed");
+    assert.deepEqual(plugin.sent[1], [{ type: "image", data: PNG, mimeType: "image/webp" }]);
+    assert.equal(fake.calls("terminal.send").length + fake.calls("terminal.keys").length, 0);
+    assert.deepEqual(readdirSync(dirname(sessionFile)).filter((name) => name.includes("omp-mobile-prompt")), [], "nothing left beside the session");
   } finally {
+    plugin.stop();
     await daemon.close();
   }
 });
 
-test("a photo is not pasted into a dialog, and a herdr that cannot paste is said so up front", async () => {
-  const fake = fakeHerdr([omp("t1", 4242, { app: "omp", state: "blocked", kind: "permission" })]);
-  const { daemon } = daemonHeldBy(fake, 4242);
+test("without the plugin in that omp no photos are offered; one sent anyway, or one nobody takes, is refused and never sent late", async () => {
+  const fake = fakeHerdr([omp("t1", process.pid)]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, process.pid);
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
-    await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /answer it first/);
-    assert.equal(fake.calls("terminal.put").length + fake.calls("input").length + fake.calls("terminal.send").length, 0, "nothing reached the dialog");
-    // Text alone goes to herdr, which refuses a blocked terminal: the phone is told to answer first.
-    await assert.rejects(entry.rpc.prompt("hi"), /answer it first/);
-  } finally {
-    await daemon.close();
-  }
+    assert.equal(entry.state.capabilities.images, false);
+    // Refused at once, before anything is left for a plugin: a long claim wait would otherwise hold the phone.
+    entry.rpc.claimWaitMs = 60_000;
+    const atOnce = (sending) => Promise.race([sending, new Promise((_, reject) => setTimeout(() => reject(new Error("not refused at once")), 1_000))]);
+    await assert.rejects(atOnce(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }])), /\/restart in that terminal/);
 
-  // herdr-core before automatic input, or without put: no photos offered, and one sent anyway is refused with what to do.
-  for (const change of [(world) => (world.features = ["framed", "attach", "events", "status"]), (world) => (world.methods = ["hello", "terminal.list", "terminal.get", "terminal.read", "terminal.send", "terminal.keys", "terminal.interrupt", "terminal.attach", "events.subscribe"])]) {
-    const old = fakeHerdr([omp("t1", 4242)]);
-    old.set(change);
-    const held = daemonHeldBy(old, 4242);
-    try {
-      await held.daemon.herdr.start();
-      const entry = await held.daemon.ensureLive("s1");
-      assert.equal(entry.state.capabilities.images, false);
-      await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /hc update/);
-      assert.equal(old.calls("terminal.put").length + old.calls("terminal.send").length, 0);
-    } finally {
-      await held.daemon.close();
+    // An inbox for this omp but nobody reading it (a plugin that stopped looking): withdrawn after the wait.
+    writeJson(inboxPath(sessionFile), { pid: process.pid, sessionId: "s1" });
+    entry.rpc.claimWaitMs = 200;
+    await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /\/restart in that terminal/);
+    assert.deepEqual(readdirSync(dirname(sessionFile)).filter((name) => name.includes("omp-mobile-prompt")), [], "the message was taken back");
+    // A plugin that looks only now finds nothing to send.
+    const late = await fakePlugin(sessionFile);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 700));
+    late.stop();
+    assert.deepEqual(late.sent, []);
+    assert.equal(fake.calls("terminal.send").length, 0);
+
+    // An inbox another omp process or session left: not this omp's.
+    entry.rpc.claimWaitMs = 60_000;
+    for (const stale of [{ pid: process.pid + 1, sessionId: "s1" }, { pid: process.pid, sessionId: "other" }]) {
+      writeJson(inboxPath(sessionFile), stale);
+      await assert.rejects(atOnce(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }])), /\/restart in that terminal/);
     }
-  }
-});
-
-test("a paste herdr does not take, or takes only as typing, fails without sending the text", async () => {
-  const fake = fakeHerdr([omp("t1", 4242)]);
-  const { daemon } = daemonHeldBy(fake, 4242);
-  daemon.herdr.pasteTimeoutMs = 300;
-  try {
-    await daemon.herdr.start();
-    const entry = await daemon.ensureLive("s1");
-    fake.set((world) => {
-      world.hangPaste = true;
-    });
-    await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /did not take the paste/);
-    fake.set((world) => {
-      world.hangPaste = false;
-      world.attachAutomaticInput = false;
-    });
-    await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /without typing as its owner/);
-    fake.set((world) => {
-      world.attachAutomaticInput = undefined;
-      world.exitOnPaste = true;
-    });
-    await assert.rejects(entry.rpc.prompt("what is it", [{ type: "image", data: PNG, mimeType: "image/png" }]), /hc connect exited/);
-    fake.set((world) => {
-      world.exitOnPaste = false;
-    });
-    assert.equal(fake.calls("input").length, 2, "only the pastes herdr took before it hung or went away");
-    assert.equal(fake.calls("terminal.send").length, 0, "no text goes without its photo");
-    // The terminal takes input again after a failed paste.
-    await entry.rpc.prompt("plain text");
-    assert.deepEqual(fake.calls("terminal.send").map((call) => call.params.text), ["plain text"]);
   } finally {
     await daemon.close();
   }
 });
 
-test("one prompt's photos and text go in before the next prompt's", async () => {
-  const fake = fakeHerdr([omp("t1", 4242)]);
-  const { daemon } = daemonHeldBy(fake, 4242);
+test("omp refusing the message is the phone's error; a message omp took is answered once its turn starts", async () => {
+  const fake = fakeHerdr([omp("t1", process.pid)]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, process.pid);
+  let turnEnds;
+  const answers = [
+    () => Promise.reject(new Error("Prompt dropped: cost cap")),
+    () => new Promise((resolveTurn) => (turnEnds = resolveTurn)),
+    // OMP never says: no turn, no settle.
+    () => new Promise(() => undefined),
+  ];
+  const plugin = await fakePlugin(sessionFile, "s1", () => answers.shift()());
   try {
     await daemon.herdr.start();
     const entry = await daemon.ensureLive("s1");
+    await assert.rejects(entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]), /did not take the message: Prompt dropped: cost cap/);
+    // Idle, OMP settles the message only when its turn ends: the phone hears once the turn starts.
+    let done = false;
+    const sending = entry.rpc.prompt("again", [{ type: "image", data: PNG, mimeType: "image/png" }]).then(() => (done = true));
+    await until(() => plugin.sent.length === 2, "the plugin handed it to OMP");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+    assert.equal(done, false, "no word before the turn starts");
+    plugin.started();
+    await sending;
+    turnEnds();
+    // Taken but never answered: the phone is told, not left waiting.
+    entry.rpc.admitWaitMs = 800;
+    await assert.rejects(entry.rpc.prompt("third", [{ type: "image", data: PNG, mimeType: "image/png" }]), /did not say whether it went in/);
+    assert.equal(plugin.sent.length, 3);
+  } finally {
+    plugin.stop();
+    await daemon.close();
+  }
+});
+
+test("a message waiting for the plugin ends with the session", async () => {
+  const fake = fakeHerdr([omp("t1", process.pid)]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, process.pid);
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    // An inbox nobody reads, and a long wait: only the session closing ends it.
+    writeJson(inboxPath(sessionFile), { pid: process.pid, sessionId: "s1" });
+    entry.rpc.claimWaitMs = 60_000;
+    const sending = entry.rpc.prompt("see", [{ type: "image", data: PNG, mimeType: "image/png" }]);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
+    await entry.rpc.close();
+    await assert.rejects(sending, /not running omp any more/);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("one prompt's photos go in before the next prompt's text; text into a dialog is refused", async () => {
+  const fake = fakeHerdr([omp("t1", process.pid)]);
+  const { daemon, sessionFile } = daemonHeldBy(fake, process.pid);
+  const order = [];
+  const plugin = await fakePlugin(sessionFile, "s1", (content) => {
+    order.push(content.find((part) => part.type === "text")?.text);
+    return Promise.resolve();
+  });
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    const sends = () => fake.calls("terminal.send").map((call) => call.params.text);
     await Promise.all([
       entry.rpc.prompt("first", [{ type: "image", data: PNG, mimeType: "image/png" }]),
-      entry.rpc.prompt("second"),
+      entry.rpc.prompt("second").then(() => order.push(...sends())),
       entry.rpc.prompt("third", [{ type: "image", data: PNG, mimeType: "image/gif" }]),
     ]);
-    const order = fake
-      .calls()
-      .filter((call) => call.method === "input" || call.method === "terminal.send")
-      .map((call) => (call.method === "input" ? call.params.text.replace(/.*-1\.(\w+).*/s, "photo.$1") : call.params.text));
-    assert.deepEqual(order, ["photo.png", "first", "second", "photo.gif", "third"]);
+    assert.deepEqual(order, ["first", "second", "third"]);
+
+    // herdr refuses text into a blocked terminal: the phone is told to answer first.
+    fake.set((world) => {
+      world.terminals[0].status = { app: "omp", state: "blocked", kind: "permission" };
+      world.terminals[0].status_ms = 300;
+    });
+    await until(() => entry.rpc.terminal?.status?.state === "blocked", "omp asking");
+    await assert.rejects(entry.rpc.prompt("hi"), /answer it first/);
   } finally {
+    plugin.stop();
     await daemon.close();
   }
 });
@@ -467,6 +528,10 @@ test("the model list comes from an omp without a session; a switch is omp's /mod
 
 test("a switch omp refuses fails with its reason; none is typed while omp works, or as anything but one command", async () => {
   const fake = fakeHerdr([omp("t1", 4242)], { t1: "  ✗ Unknown model: acme/nope\n╰─" });
+  // Before the first command the screen shows no refusal yet.
+  fake.set((world) => {
+    world.screenSeq = { t1: ["╰─"] };
+  });
   const { daemon } = daemonHeldBy(fake, 4242);
   try {
     await daemon.herdr.start();
@@ -474,7 +539,7 @@ test("a switch omp refuses fails with its reason; none is typed while omp works,
     entry.rpc.commandWaitMs = 300;
     await assert.rejects(entry.rpc.setModel("acme", "nope"), /did not switch the model: Unknown model: acme\/nope/);
     assert.equal(fake.calls("terminal.send").length, 1);
-    await assert.rejects(entry.rpc.setThinkingLevel("max"), /did not change the thinking level/);
+    await assert.rejects(entry.rpc.setThinkingLevel("max"), /did not change the thinking level; look at the terminal/);
 
     await assert.rejects(entry.rpc.setModel("acme", "x\n/quit"), /not a model/);
     await assert.rejects(entry.rpc.setThinkingLevel("high; rm"), /not a thinking level/);
@@ -498,6 +563,54 @@ test("a switch omp refuses fails with its reason; none is typed while omp works,
   } finally {
     await daemon.close();
   }
+});
+
+test("a refusal is the one omp showed after this command, not an older one still on screen", async () => {
+  const screen = (...lines) => [...lines.map((line) => ` Error: ${line}`), "╰─"].join("\n");
+  const fake = fakeHerdr([omp("t1", 4242)], { t1: "" });
+  const { daemon } = daemonHeldBy(fake, 4242);
+  // Each command reads the screen before it is typed and after omp did not switch.
+  const shows = (before, after) =>
+    fake.set((world) => {
+      world.screenSeq = { t1: [before] };
+      world.screens.t1 = after;
+    });
+  try {
+    await daemon.herdr.start();
+    const entry = await daemon.ensureLive("s1");
+    entry.rpc.commandWaitMs = 200;
+    shows(screen("Unknown model: acme/no-such"), screen("Unknown model: acme/no-such", "Unknown model: acme/bogus-x"));
+    await assert.rejects(entry.rpc.setModel("acme", "bogus-x"), /did not switch the model: Unknown model: acme\/bogus-x$/);
+    // The same refusal again is this command's too: one more copy than before.
+    shows(screen("Unknown model: acme/bogus-x"), screen("Unknown model: acme/bogus-x", "Unknown model: acme/bogus-x"));
+    await assert.rejects(entry.rpc.setModel("acme", "bogus-x"), /Unknown model: acme\/bogus-x$/);
+    // Nothing new on screen: no reason, not the old one.
+    shows(screen("Unknown model: acme/no-such"), screen("Unknown model: acme/no-such"));
+    await assert.rejects(entry.rpc.setModel("acme", "gone"), /did not switch the model; look at the terminal\.$/);
+    // A refusal that does not name the level (the model has none) still counts when it is new.
+    shows(screen("Unknown model: acme/no-such"), screen("Unknown model: acme/no-such", "acme/fast-1 has no adjustable thinking level."));
+    await assert.rejects(entry.rpc.setThinkingLevel("high"), /thinking level: acme\/fast-1 has no adjustable thinking level\.$/);
+    // Of two new ones, the one naming this command's model.
+    shows(screen(), screen("Unknown model: acme/bogus-x", "No API key for other/thing"));
+    await assert.rejects(entry.rpc.setModel("acme", "bogus-x"), /Unknown model: acme\/bogus-x$/);
+    // A screen herdr cannot read: the plain error, not a failure of its own.
+    const screen0 = daemon.herdr.screen;
+    daemon.herdr.screen = () => Promise.reject(new Error("herdr terminal.read failed"));
+    await assert.rejects(entry.rpc.setModel("acme", "bogus-x"), /did not switch the model; look at the terminal\.$/);
+    daemon.herdr.screen = screen0;
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("the refusal chosen: new copies beyond what was on screen, the one naming the command first", () => {
+  assert.equal(freshReason(["a x"], ["a x", "b y"], "z"), "b y");
+  assert.equal(freshReason(["a x"], ["a x"], "x"), undefined);
+  assert.equal(freshReason(["a x"], ["a x", "a x"], "x"), "a x");
+  assert.equal(freshReason([], ["a x", "b y"], "x"), "a x");
+  // The screen before could not be read: only a refusal naming the command is trusted.
+  assert.equal(freshReason(undefined, ["a x", "b y"], "x"), "a x");
+  assert.equal(freshReason(undefined, ["b y"], "x"), undefined);
 });
 
 test("dialog keys go in only while the same dialog is up, once per dialog", async () => {

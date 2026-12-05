@@ -188,7 +188,7 @@ export const en = {
   "approval.yes": "Yes",
   "approval.request": "Input requested",
   "chat.viaHerdr": "via herdr {terminal}",
-  "chat.herdr.noImages": "Sending photos into a herdr terminal needs the latest omp-mobile and herdr-core on that computer: update them there (omp plugin install omp-mobile, hc update), then reopen this session.",
+  "chat.herdr.noImages": "Photos for a herdr terminal are sent by the omp-mobile plugin in its omp, and this one does not take them yet: update omp-mobile on that computer (omp plugin install omp-mobile), then run /restart in that terminal.",
   "chat.herdr.noModels": "Switching the model of a herdr terminal needs the latest omp-mobile on that computer: update it there (omp plugin install omp-mobile) and restart its daemon (/mobile stop, then /mobile).",
   "session.viaHerdr": "herdr",
   "approval.keys.hint": "omp is asking in its herdr terminal. A key goes in only if this is still what the terminal shows.",

@@ -22,6 +22,10 @@
  * so a herdr session's approvals reach the phone as native approvals. OMP
  * before 19.4.3 has no way to take an extension's answer: there, nothing is
  * listed and the phone keeps answering the terminal dialog with keys.
+ *
+ * An interactive omp also takes the phone's messages with photos
+ * (`prompt-bridge.mjs`) and sends each as one message from inside omp
+ * (`pi.sendUserMessage`), so it never mixes with what the owner is typing.
  */
 import { spawn } from "node:child_process";
 import { accessSync, closeSync, constants, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
@@ -32,6 +36,7 @@ import { renderQr } from "./qr.mjs";
 import { Tailscale } from "./admission.mjs";
 import { requestPath, shellWord } from "./takeover.mjs";
 import { answerForChoice, approvalsPath, isApprovalId, readAnswer, removeAnswer, writeJson } from "./approval-bridge.mjs";
+import { answerPrompt, claimPrompts, inboxPath } from "./prompt-bridge.mjs";
 import { alive, readState, tokenOf } from "./state.mjs";
 import { DEFAULT_RELAY, grouped, hostCode, loginFailure, pairingOutcome, relayCall, waitForPhone } from "./relay-control.mjs";
 
@@ -250,6 +255,48 @@ export default function ompMobile(pi) {
     listedBeside = file;
   };
 
+  /** The session file this omp takes the phone's messages beside. */
+  let inboxBeside;
+  /** Answers still owed for messages handed to OMP: given once OMP starts a turn on them, or settles them. */
+  const owed = new Set();
+
+  /** Only an interactive omp is a terminal the phone joins through herdr; a session the daemon runs takes prompts itself. */
+  const openInbox = (ctx) => {
+    const file = ctx.sessionManager.getSessionFile();
+    if (inboxBeside !== undefined && inboxBeside !== file) rmSync(inboxPath(inboxBeside), { force: true });
+    inboxBeside = undefined;
+    if (ctx.mode !== "tui" || typeof pi.sendUserMessage !== "function" || typeof file !== "string" || file === "") return;
+    writeJson(inboxPath(file), { pid: process.pid, sessionId: ctx.sessionManager.getSessionId(), at: Date.now() });
+    inboxBeside = file;
+  };
+
+  /** The phone's messages waiting beside the session file, each sent once as the user's message. */
+  const takePrompts = (ctx) => {
+    if (inboxBeside === undefined) return;
+    const file = inboxBeside;
+    const sessionId = ctx.sessionManager.getSessionId();
+    for (const { id, content } of claimPrompts(file, process.pid, sessionId)) {
+      let answered = false;
+      const answer = (result) => {
+        if (answered) return;
+        answered = true;
+        owed.delete(answer);
+        answerPrompt(file, process.pid, sessionId, id, result);
+      };
+      owed.add(answer);
+      // Idle, it starts a turn (and settles only when that ends); during a turn it is queued as a steer, as the phone's text is.
+      pi.sendUserMessage(content).then(
+        () => answer({ ok: true }),
+        (error) => answer({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+  };
+
+  // A turn started: what was handed to OMP got in.
+  pi.on("agent_start", () => {
+    for (const answer of [...owed]) answer({ ok: true });
+  });
+
   /** The phone's choices that wait for this omp's approvals, handed to OMP; it takes the first answer, from either side. */
   const takeAnswers = (ctx) => {
     const file = ctx.sessionManager.getSessionFile();
@@ -293,10 +340,12 @@ export default function ompMobile(pi) {
     // Another session now: the approvals listed for the last one closed with it.
     approvals.clear();
     publishApprovals(ctx);
+    openInbox(ctx);
     watching = ctx.setInterval(async () => {
       if (leaving) return;
       const file = ctx.sessionManager.getSessionFile();
       if (approvals.size > 0) takeAnswers(ctx);
+      takePrompts(ctx);
       const request = takeoverRequest(file, ctx.sessionManager.getSessionId());
       if (request === undefined) return;
       leaving = true;
