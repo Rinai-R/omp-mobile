@@ -42,6 +42,8 @@ interface Context {
   inItem?: boolean;
   /** The app's language: a change renders the blocks again (their labels are translated). */
   language: Language;
+  /** A long press selects the text. Off where the text is only read while scrolling (release notes): a slow drag must scroll. */
+  selectable: boolean;
 }
 
 /** A cell's inline nodes as runs of text and code, for sizing its column. */
@@ -154,14 +156,14 @@ function BlockViewImpl({ block, ctx, tail }: { block: Block; ctx: Context; tail?
   switch (block.kind) {
     case "paragraph":
       return (
-        <Text style={ctx.dim === true ? styles.dimText : styles.paragraph} selectable maxFontSizeMultiplier={styles.scale.body}>
+        <Text style={ctx.dim === true ? styles.dimText : styles.paragraph} selectable={ctx.selectable} maxFontSizeMultiplier={styles.scale.body}>
           {renderInline(parseInline(block.text), styles)}
           {tail}
         </Text>
       );
     case "heading":
       return (
-        <Text style={styles[`h${block.level}`]} selectable accessibilityRole="header" maxFontSizeMultiplier={styles.scale.heading}>
+        <Text style={styles[`h${block.level}`]} selectable={ctx.selectable} accessibilityRole="header" maxFontSizeMultiplier={styles.scale.heading}>
           {renderInline(parseInline(block.text), styles)}
           {tail}
         </Text>
@@ -175,9 +177,9 @@ function BlockViewImpl({ block, ctx, tail }: { block: Block; ctx: Context; tail?
     case "rule":
       return <View style={styles.rule} />;
     case "code":
-      return <CodeBlock lang={block.lang} text={block.text} styles={styles} />;
+      return <CodeBlock lang={block.lang} text={block.text} styles={styles} selectable={ctx.selectable} />;
     case "table":
-      return <TableBlock block={block} styles={styles} />;
+      return <TableBlock block={block} styles={styles} selectable={ctx.selectable} />;
     case "list":
       return <ListBlock block={block} ctx={ctx} tail={tail} />;
     default:
@@ -198,6 +200,7 @@ const BlockView = memo(
     prev.ctx.quoted === next.ctx.quoted &&
     prev.ctx.inItem === next.ctx.inItem &&
     prev.ctx.dim === next.ctx.dim &&
+    prev.ctx.selectable === next.ctx.selectable &&
     prev.tail === next.tail &&
     (prev.block === next.block || JSON.stringify(prev.block) === JSON.stringify(next.block)),
 );
@@ -342,7 +345,7 @@ function EdgeFade({ color, width = 32 }: { color: string; width?: number }): Rea
  * names the language (or just "Code") and holds a wrap toggle and copy. Lines
  * wrap by default; unwrapped they scroll sideways under a fade at the edge.
  */
-function CodeBlock({ lang, text, styles }: { lang: string; text: string; styles: Styles }): ReactNode {
+function CodeBlock({ lang, text, styles, selectable }: { lang: string; text: string; styles: Styles; selectable: boolean }): ReactNode {
   const colors = useColors();
   const [copied, setCopied] = useState(false);
   const [wrap, setWrap] = useState(true);
@@ -359,7 +362,7 @@ function CodeBlock({ lang, text, styles }: { lang: string; text: string; styles:
   }, [text]);
   const scroll = useMoreRight();
   const code = (
-    <Text style={styles.codeText} selectable maxFontSizeMultiplier={styles.scale.code}>
+    <Text style={styles.codeText} selectable={selectable} maxFontSizeMultiplier={styles.scale.code}>
       {text === "" ? " " : text}
     </Text>
   );
@@ -417,7 +420,7 @@ function CodeBlock({ lang, text, styles }: { lang: string; text: string; styles:
  * with the prose. Columns take their text's width within a minimum and a
  * maximum, and a wide table scrolls sideways under a fade at its right edge.
  */
-function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }>; styles: Styles }): ReactNode {
+function TableBlock({ block, styles, selectable }: { block: Extract<Block, { kind: "table" }>; styles: Styles; selectable: boolean }): ReactNode {
   const colors = useColors();
   const parsed = useMemo(
     () => ({ header: block.header.map((cell) => parseInline(cell)), rows: block.rows.map((row) => row.map((cell) => parseInline(cell))) }),
@@ -460,6 +463,7 @@ function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         bounces={false}
         nestedScrollEnabled
         onLayout={measure}
@@ -470,7 +474,7 @@ function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }
         <View>
           <View style={styles.tableHead}>
             {parsed.header.map((value, column) => (
-              <Text key={column} style={[styles.tableHeadCell, ...cell(column)]} selectable maxFontSizeMultiplier={styles.scale.table}>
+              <Text key={column} style={[styles.tableHeadCell, ...cell(column)]} selectable={selectable} maxFontSizeMultiplier={styles.scale.table}>
                 {renderInline(value, styles, "c", styles.tableCode)}
               </Text>
             ))}
@@ -478,7 +482,7 @@ function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }
           {parsed.rows.map((row, rowIndex) => (
             <View key={rowIndex} style={styles.tableRow}>
               {row.map((value, column) => (
-                <Text key={column} style={[styles.tableCell, ...cell(column)]} selectable maxFontSizeMultiplier={styles.scale.table}>
+                <Text key={column} style={[styles.tableCell, ...cell(column)]} selectable={selectable} maxFontSizeMultiplier={styles.scale.table}>
                   {renderInline(value, styles, "c", styles.tableCode)}
                 </Text>
               ))}
@@ -491,11 +495,21 @@ function TableBlock({ block, styles }: { block: Extract<Block, { kind: "table" }
   );
 }
 
-function MarkdownImpl({ text, caret, variant = "reply" }: { text: string; caret?: ReactNode; variant?: MarkdownVariant }): ReactNode {
+function MarkdownImpl({
+  text,
+  caret,
+  variant = "reply",
+  selectable = true,
+}: {
+  text: string;
+  caret?: ReactNode;
+  variant?: MarkdownVariant;
+  selectable?: boolean;
+}): ReactNode {
   const styles = useStyles(variant === "thought" ? createThoughtStyles : createReplyStyles);
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const language = useLanguage();
-  const ctx = useMemo<Context>(() => ({ styles, quoted: false, language }), [styles, language]);
+  const ctx = useMemo<Context>(() => ({ styles, quoted: false, language, selectable }), [styles, language, selectable]);
   return (
     <View>
       <Blocks blocks={blocks} ctx={ctx} tail={caret} />

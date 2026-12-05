@@ -148,7 +148,7 @@ function Entry({ entry, latest, last }: { entry: ReleaseEntry; latest: boolean; 
           <View style={styles.flex} />
           {entry.publishedAt > 0 ? <Text style={styles.date}>{dateOf(entry.publishedAt)}</Text> : null}
         </View>
-        {notes === "" ? <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text> : <Markdown text={notes} />}
+        {notes === "" ? <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text> : <Markdown text={notes} selectable={false} />}
       </View>
     </View>
   );
