@@ -4,6 +4,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.3
+
 - Send any file from the phone, not only photos: `+` → File picks a PDF, a document, a spreadsheet, a zip, code or anything else on the phone. It goes to the computer as soon as it is picked (send waits until it is there), is saved under `~/.omp-mobile/uploads/<session>/` without replacing any file, and the message tells the agent its path, size and type, so the agent reads it with its own tools; nothing is put into the model's context as is. Works in a daemon's session and a herdr terminal's alike, up to 100 MB a file; larger ones are refused on the phone before anything is sent. The chat shows the files you sent as cards with their name and size. Files not sent within an hour, files older than 30 days and a deleted session's files are removed. Needs omp-mobile updated on the computer; an older daemon offers no File item.
 - Long-press a release's notes in the update sheet to select part of them: a still long press turns that release's notes selectable, with a Copy all button. Scrolling, a tap elsewhere, or closing the sheet leaves selection mode; the notes are not selectable otherwise, so a slow drag still just scrolls.
 
