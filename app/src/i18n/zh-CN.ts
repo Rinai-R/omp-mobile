@@ -39,6 +39,7 @@ export const zhCN: Record<Key, Message> = {
   "settings.appearance.light": "浅色",
   "settings.about.app": "OMP Mobile",
   "settings.updates.releases": "发布记录",
+  "settings.updates.copyNotes": "复制更新说明",
   "settings.updates.openFailed": "无法打开发布页面。",
   "settings.updates.check": "检查更新",
   "settings.updates.checking": "正在检查更新…",

@@ -1,4 +1,3 @@
-import * as Clipboard from "expo-clipboard";
 import {
   createContext,
   Fragment,
@@ -42,6 +41,7 @@ import Reanimated, {
   type WithTimingConfig,
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+import { useCopy } from "../useCopy";
 import { EASE_OUT, QUICK } from "../motion";
 import { foldClipped, foldInitial, foldLanded, foldMounted, foldTo, pinOffset, type FoldPhase } from "../fold";
 import { haptic } from "../haptics";
@@ -1157,22 +1157,6 @@ function DetailsLink({ label, onPress }: { label: string; onPress: () => void })
       </Text>
     </Pressable>
   );
-}
-
-function useCopy(text: string): [boolean, () => void] {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = useCallback(() => {
-    void Clipboard.setStringAsync(text)
-      .then(() => {
-        setCopied(true);
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), 1_200);
-      })
-      .catch(() => undefined);
-  }, [text]);
-  return [copied, copy];
 }
 
 /**

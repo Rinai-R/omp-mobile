@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Linking, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { Linking, Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import Reanimated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { copiesOnRelease } from "../holdCopy";
 import { getLanguage, t } from "../i18n/index.ts";
 import { notesFor, RELEASES_PAGE, type ReleaseEntry, type UpdateOffer } from "../releases";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import type { ApkUpdateState, UpdateStatus } from "../useApkUpdate";
+import { useCopy } from "../useCopy";
 import { BrandMark, GradientFill, Spinner } from "./brand";
 import { CheckGlyph, WarningGlyph } from "./icons";
 import { Markdown } from "./Markdown";
@@ -129,6 +131,11 @@ function Header({ status, installed }: { status: UpdateStatus; installed: string
 function Entry({ entry, latest, last }: { entry: ReleaseEntry; latest: boolean; last: boolean }): ReactNode {
   const styles = useStyles(createStyles);
   const notes = notesFor(entry.notes, getLanguage());
+  const [copied, copy] = useCopy(notes);
+  // Copies on release after a long hold; a scroll ends the press first, so a drag copies nothing.
+  const pressedAt = useRef(0);
+  const onPressIn = useCallback(() => { pressedAt.current = Date.now(); }, []);
+  const onPress = useCallback(() => { if (copiesOnRelease(pressedAt.current, Date.now())) copy(); }, [copy]);
   return (
     <View style={styles.entry}>
       <View style={styles.rail}>
@@ -146,9 +153,19 @@ function Entry({ entry, latest, last }: { entry: ReleaseEntry; latest: boolean; 
             </View>
           ) : null}
           <View style={styles.flex} />
+          {copied ? <Text style={styles.copied}>{t("turn.copied")}</Text> : null}
           {entry.publishedAt > 0 ? <Text style={styles.date}>{dateOf(entry.publishedAt)}</Text> : null}
         </View>
-        {notes === "" ? <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text> : <Markdown text={notes} selectable={false} />}
+        {notes === "" ? <Text style={styles.noNotes}>{t("settings.updates.noNotes")}</Text> : (
+          <Pressable
+            onPressIn={onPressIn}
+            onPress={onPress}
+            accessibilityActions={[{ name: "copy", label: t("settings.updates.copyNotes") }]}
+            onAccessibilityAction={copy}
+          >
+            <Markdown text={notes} selectable={false} />
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -302,6 +319,7 @@ function createStyles(c: Palette) {
     version: { fontFamily: SANS, fontSize: 30, lineHeight: 36, fontWeight: "600", letterSpacing: -0.9, color: c.fg, fontVariant: ["tabular-nums"] },
     title: { fontFamily: SANS, fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.4, color: c.fg, marginTop: 2 },
     detail: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.fgFaint, marginTop: 2 },
+    copied: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16, color: c.ok },
 
     scroll: { flexShrink: 1, marginTop: 10 },
     scrollBody: { paddingTop: 12, paddingBottom: 6 },

@@ -40,6 +40,7 @@ export const en = {
   "settings.appearance.light": "Light",
   "settings.about.app": "OMP Mobile",
   "settings.updates.releases": "Release history",
+  "settings.updates.copyNotes": "Copy release notes",
   "settings.updates.openFailed": "Could not open the releases page.",
   "settings.updates.check": "Check for updates",
   "settings.updates.checking": "Checking for updates…",

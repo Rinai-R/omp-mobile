@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Long-press a release's notes in the update sheet to copy them: hold still, then lift. Scrolling over the notes copies nothing, and the notes no longer select text.
+
+### 中文
+
+- 在更新页长按某个版本的更新说明即可复制：按住不动，松手即复制。滑动经过说明文字不会复制，说明文字也不再可选中。
+
 ## v0.9.2
 
 - Files reach the chat only when the agent sends them: ask for one ("send me the report", "send me a screenshot") and the agent calls the new `send_to_phone` tool (every omp the omp-mobile plugin loads into has it, herdr terminals included). A picture shows in the chat; anything else is a card that opens the file, shares it or saves it to the phone. Writing, editing or naming a file no longer puts a card under the reply; a write step's details still offer the files it wrote. The chat header's files sheet now lists what was sent. Needs omp-mobile updated on the computer; an older daemon shows no files button.
