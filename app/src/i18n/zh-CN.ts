@@ -187,7 +187,7 @@ export const zhCN: Record<Key, Message> = {
   "approval.yes": "是",
   "approval.request": "等待你的输入",
   "chat.viaHerdr": "经 herdr {terminal}",
-  "chat.herdr.noImages": "发往 herdr 终端的图片由那个 omp 里的 omp-mobile 插件发送，它现在还收不了图片：请在那台电脑上更新 omp-mobile（omp plugin install omp-mobile），再在那个终端里执行 /restart。",
+  "chat.herdr.noImages": "往 herdr 终端发图片需要那台电脑上的 omp-mobile 和 herdr-core 都是最新版：请在那台电脑上更新（omp plugin install omp-mobile、hc update），再重新打开这个会话。",
   "chat.herdr.noModels": "给 herdr 终端换模型需要那台电脑上的 omp-mobile 是最新版：请在那台电脑上更新（omp plugin install omp-mobile），并重启它的 daemon（/mobile stop 后再 /mobile）。",
   "session.viaHerdr": "herdr",
   "approval.keys.hint": "omp 正在它的 herdr 终端里等你回答。只有终端里还是这个画面时，按键才会生效。",

@@ -152,12 +152,12 @@ An approval that is not answerable (provider safety checks, `tools.restrictedFol
 
 ## Input into a herdr session
 
-A herdr session's text prompt is typed into the terminal (`terminal.send`, which waits for the owner's draft), and so are model changes, as the owner would type them there. Photos are not typed:
+A herdr session's prompt is typed into the terminal (`terminal.send`, which waits for the owner's draft). Photos and model changes go in the same way, as the owner would do them there:
 
-- **Photos** (`daemon/src/prompt-bridge.mjs`): typed into the terminal, a photo would share omp's composer with the owner and land in whatever they are writing. So the omp-mobile plugin in that omp sends text and photos as one message from inside omp (`pi.sendUserMessage`), which leaves the composer alone. The plugin, in an interactive omp only, writes `.<session file name>.omp-mobile-inbox` (`{pid, sessionId}`); the session offers photos (`images: true`) only when that names the terminal's omp and this session. The daemon writes the message to `.<session file name>.omp-mobile-prompt-<id>` (`{pid, sessionId, id, text, images}`). The plugin looks every 500 ms and claims it by renaming it. If nobody has claimed it after 3 s, the daemon withdraws it the same way, so a message is sent once or never. The plugin answers in `….result` once omp starts the turn, or when OMP settles or refuses it (a refusal is the phone's error). Idle, the message starts a turn; during a turn it is queued as a steer, as typed text is.
+- **Photos** (herdr-core 0.1.23 or later; otherwise the session reports `images: false`): each lands beside the terminal (`terminal.put`, at most 8 MB per photo, herdr's limit for one call; a larger one is refused before anything goes in), then its path is pasted into omp's composer without Enter. The paste goes through a short-lived framed `hc connect`, attached passively (`resumed`) and sent as automatic input, so it neither resizes the terminal nor counts as the owner typing. omp attaches a pasted image path as that image and holds the text and Enter that follow until it has; the text then goes in with `terminal.send` (Enter alone for a photo without text). Nothing is pasted while omp shows a dialog. The paste does not wait for a draft: while the phone drives a terminal, the owner is not typing in it, so a draft in that terminal is out of scope (owner's decision, review #422).
 - **Model and thinking level:** the list comes from a short-lived `omp --mode rpc-ui --no-session` in the session's folder (`get_available_models`, as a phone-started session lists it), and the levels from the current model's efforts. A choice is typed as `/model <provider>/<id>` or `/effort <level>`, only while omp is not working or asking, and is done once the session file records the `model_change` or `thinking_level_change`. If none comes within 8 s, the phone gets the reason omp showed for this command (`Unknown model: …`, `No API key for …`): of the refusals on screen after it, those beyond the copies already there before it was typed, preferring one that names the model or level.
 
-Input into one session goes one at a time, so a message with photos is in before the next prompt or command is typed.
+Input into one terminal goes one at a time, so a photo's paste and its text never interleave with another prompt or command.
 
 ## Notifications
 
@@ -198,9 +198,8 @@ The app's text lives in two catalogs, `app/src/i18n/en.ts` and `app/src/i18n/zh-
 | `daemon/src/takeover.mjs` | Taking a session from the omp that holds it: request file, signals, mid-turn and fork checks |
 | `daemon/src/qr.mjs` | Terminal QR code |
 | `daemon/src/session-files.mjs` | What a session may hand over: written and mentioned paths, the checks, streaming a file |
-| `daemon/src/omp-extension.mjs` | The OMP plugin: `/mobile`, starting and stopping the background daemon, the pairing widget, answering a takeover, listing tool approvals and sending the phone's photo messages for a herdr session |
+| `daemon/src/omp-extension.mjs` | The OMP plugin: `/mobile`, starting and stopping the background daemon, the pairing widget, answering a takeover, listing tool approvals for a herdr session |
 | `daemon/src/approval-bridge.mjs` | A terminal omp's tool approvals and the phone's answers, as files beside the session file; OMP's approval labels |
-| `daemon/src/prompt-bridge.mjs` | The phone's messages with photos for a terminal omp, as files beside the session file: the plugin's inbox, each message, omp's answer |
 | `app/App.tsx` | Routes, machines, probing, notification wiring |
 | `app/src/api.ts` | Daemon REST and the session socket |
 | `app/src/messages.ts` | OMP events and stored messages to native transcript items |

@@ -1,14 +1,16 @@
 /**
  * herdr-core, seen from the daemon: which terminals run omp, how each stands
  * (omp reports idle / working / blocked through herdr), and the few calls the
- * daemon makes into one (type a prompt, press keys, interrupt, read the screen).
+ * daemon makes into one (type a prompt, press keys, interrupt, read the screen,
+ * put a photo beside it and paste its path).
  *
  * Two `hc connect` processes speak herdr's JSON-RPC lines: one for calls, one
  * for `events.subscribe` (a subscription takes its connection over). Any event
  * about a terminal is answered by reading that terminal again, so the daemon
  * never depends on the shape of an event's data. A herdr that is not there, or
  * goes away, leaves the daemon offline: sessions then open the way they always
- * did, and a retry looks again later.
+ * did, and a retry looks again later. A paste opens a third, short-lived one in
+ * herdr's framed mode, the only way to type into a terminal without Enter.
  */
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -20,6 +22,16 @@ const NEEDED = ["terminal.list", "terminal.get", "terminal.read", "terminal.send
 const CALL_TIMEOUT_MS = 15_000;
 /** `terminal.send` waits for the owner's draft (up to a minute) before typing: it gets longer. */
 const SEND_TIMEOUT_MS = 90_000;
+/** A photo goes to herdr as base64 in one `terminal.put` call: at most 8 MB (herdr's limit; HerdrSession refuses more). */
+const PUT_TIMEOUT_MS = 60_000;
+const PASTE_TIMEOUT_MS = 10_000;
+/** What pasting needs: a file beside the terminal, a stream into it, and input that is not a person's typing. */
+const PASTE_METHODS = ["terminal.put", "terminal.attach"];
+const PASTE_FEATURES = ["framed", "automatic_input"];
+/** herdr's frame kinds (see its schema README): JSON-RPC or stream bytes, end of a channel, input that is no person's. */
+const FRAME_DATA = 0;
+const FRAME_CLOSE = 2;
+const FRAME_AUTOMATIC_INPUT = 6;
 /** herdr beats every 15 s; nothing for this long means the subscription is gone. */
 const SILENCE_MS = 45_000;
 const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
@@ -108,6 +120,116 @@ class Connection extends EventEmitter {
 }
 
 /**
+ * Paste into a terminal: `hc connect` in framed mode, attached to the terminal
+ * without taking it over (`resumed`: it neither sizes the terminal nor counts
+ * as active), each text bracketed as a terminal pastes it, sent as herdr's
+ * automatic input. As that, it is not taken for the owner typing: herdr's own
+ * sends still wait for the owner's draft, not for this paste.
+ * @param {string} bin
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} address
+ * @param {string[]} texts
+ * @param {number} timeoutMs
+ */
+async function pasteInto(bin, env, address, texts, timeoutMs) {
+  const child = spawn(bin, ["connect"], { env, stdio: ["pipe", "pipe", "ignore"] });
+  child.stdin.on("error", () => undefined);
+  let framed = false;
+  let buffered = Buffer.alloc(0);
+  let nextId = 0;
+  /** Answers by id. */
+  const waiting = new Map();
+  /** The stream's end: herdr's CLOSE once the paste went in, or the connection failing first. */
+  let ending;
+  const frame = (channel, kind, payload) => {
+    const head = Buffer.alloc(9);
+    head.writeUInt32LE(channel, 0);
+    head.writeUInt8(kind, 4);
+    head.writeUInt32LE(payload.length, 5);
+    child.stdin.write(Buffer.concat([head, payload]));
+  };
+  const answer = (message) => {
+    const pending = waiting.get(message?.id);
+    if (pending === undefined) return;
+    waiting.delete(message.id);
+    if (message.error !== undefined) pending.reject(new HerdrError(message.error.kind ?? "error", message.error.message ?? String(message.error.kind)));
+    else pending.resolve(message.result);
+  };
+  const parse = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  };
+  const call = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = ++nextId;
+      waiting.set(id, { resolve, reject });
+      const text = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+      if (framed) frame(0, FRAME_DATA, Buffer.from(text));
+      else child.stdin.write(`${text}\n`);
+    });
+  const fail = (error) => {
+    for (const pending of waiting.values()) pending.reject(error);
+    waiting.clear();
+    ending?.reject(error);
+  };
+  child.on("error", fail);
+  child.on("exit", () => fail(new HerdrError("closed", "hc connect exited")));
+  child.stdout.on("data", (chunk) => {
+    buffered = Buffer.concat([buffered, chunk]);
+    for (;;) {
+      if (!framed) {
+        const end = buffered.indexOf(10);
+        if (end === -1) return;
+        const message = parse(buffered.subarray(0, end).toString("utf8"));
+        buffered = buffered.subarray(end + 1);
+        // The reply to `hello` is the last line: framed from the next byte on.
+        if (message?.result?.framed === true) framed = true;
+        answer(message);
+        continue;
+      }
+      if (buffered.length < 9) return;
+      const length = buffered.readUInt32LE(5);
+      if (buffered.length < 9 + length) return;
+      const channel = buffered.readUInt32LE(0);
+      const kind = buffered.readUInt8(4);
+      const payload = buffered.subarray(9, 9 + length);
+      buffered = buffered.subarray(9 + length);
+      if (kind === FRAME_CLOSE) ending?.resolve();
+      else if (channel === 0) answer(parse(payload.toString("utf8")));
+    }
+  });
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new HerdrError("timeout", "herdr did not take the paste in time")), timeoutMs);
+  });
+  try {
+    await Promise.race([
+      (async () => {
+        await call("hello", { generation: GENERATION, framed: true });
+        const terminal = await call("terminal.get", { terminal: address });
+        const attached = await call("terminal.attach", { terminal: address, cols: terminal.cols, rows: terminal.rows, resumed: true });
+        if (attached?.automatic_input !== true) throw new HerdrError("unsupported", "herdr cannot paste into that terminal without typing as its owner; update herdr-core");
+        const bytes = texts.map((text) => `\x1b[200~${text}\x1b[201~`).join("");
+        // herdr answers the CLOSE once everything before it went in.
+        const done = new Promise((resolve, reject) => {
+          ending = { resolve, reject };
+        });
+        frame(attached.channel, FRAME_AUTOMATIC_INPUT, Buffer.from(bytes));
+        frame(attached.channel, FRAME_CLOSE, Buffer.alloc(0));
+        await done;
+      })(),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+  }
+}
+
+/**
  * Whether a terminal runs omp right now: omp reports itself to herdr
  * (`status.app`) and is the terminal's foreground program. Only such a
  * terminal is ever typed into; a shell never is.
@@ -122,12 +244,13 @@ export function runsOmp(terminal) {
  * `online` / `offline`.
  */
 export class Herdr extends EventEmitter {
-  /** @param {{bin?: string, env?: NodeJS.ProcessEnv, log?: (line: string) => void}} [options] */
+  /** @param {{bin?: string, env?: NodeJS.ProcessEnv, log?: (line: string) => void, pasteTimeoutMs?: number}} [options] */
   constructor(options = {}) {
     super();
     this.bin = options.bin ?? "hc";
     this.env = clientEnv(options.env ?? process.env);
     this.log = options.log ?? (() => undefined);
+    this.pasteTimeoutMs = options.pasteTimeoutMs ?? PASTE_TIMEOUT_MS;
     this.online = false;
     /** @type {Map<string, any>} */
     this.terminals = new Map();
@@ -139,6 +262,14 @@ export class Herdr extends EventEmitter {
     this.events = undefined;
     this.retry = undefined;
     this.silence = undefined;
+    /** What the connected herdr offers, from its `hello`. */
+    this.methods = [];
+    this.features = [];
+  }
+
+  /** Whether photos can be pasted into its terminals: herdr-core 0.1.23 and later. */
+  get canPaste() {
+    return PASTE_METHODS.every((method) => this.methods.includes(method)) && PASTE_FEATURES.every((feature) => this.features.includes(feature));
   }
 
   /** Connect and subscribe. Resolves either way: `online` says how it went. */
@@ -153,6 +284,8 @@ export class Herdr extends EventEmitter {
       if (hello?.generation !== GENERATION || missing.length > 0) {
         throw new HerdrError("unsupported", `herdr speaks generation ${hello?.generation}${missing.length > 0 ? `, without ${missing.join(", ")}` : ""}`);
       }
+      this.methods = methods;
+      this.features = Array.isArray(hello?.features) ? hello.features : [];
       const events = new Connection(this.bin, this.env);
       this.events = events;
       await events.call("hello", { generation: GENERATION });
@@ -257,6 +390,16 @@ export class Herdr extends EventEmitter {
   /** Paste `text` and press Enter, once the owner's draft is sent or cleared (herdr waits for it). */
   send(address, text) {
     return this.call("terminal.send", { terminal: address, text }, SEND_TIMEOUT_MS);
+  }
+
+  /** Write a file beside the terminal (on its machine); resolves to its path there. */
+  async put(address, name, base64) {
+    return (await this.call("terminal.put", { terminal: address, name, data: base64 }, PUT_TIMEOUT_MS)).path;
+  }
+
+  /** Paste each text into the terminal, without Enter (see `canPaste`). */
+  paste(address, texts) {
+    return pasteInto(this.bin, this.env, address, texts, this.pasteTimeoutMs);
   }
 
   keys(address, keys) {

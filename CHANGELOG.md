@@ -4,13 +4,13 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
-- A session in a herdr terminal takes photos: the omp-mobile plugin in that omp sends your text and photos as one message from inside omp, so nothing goes into the terminal's input box and a draft you are typing there stays as it is. Update omp-mobile on the computer and run `/restart` in the terminal once.
+- A session in a herdr terminal takes photos: they land beside the terminal and go into omp's own composer, as a pasted screenshot does, then your text is sent with them. Needs herdr-core 0.1.23 or later.
 - A session in a herdr terminal can switch its model and thinking level from the phone, as `/model` and `/effort` typed there once omp is idle. The list is the one a session started from the phone offers. A switch omp refuses shows its reason.
 - Errors at the top of a chat sit on an opaque card with a shadow, readable in light and dark, instead of a see-through strip over the messages.
 
 ### 中文
 
-- herdr 终端里的会话可以发图片了：由那个 omp 里的 omp-mobile 插件在 omp 内部把文字和图片作为一条消息发出，不经过终端输入框，你在终端里正在打的草稿保持原样。需要在电脑上更新 omp-mobile，并在终端里执行一次 `/restart`。
+- herdr 终端里的会话可以发图片了：图片先放到终端旁边，再像粘贴截图一样进入 omp 自己的输入框，然后连同文字一起发出。需要 herdr-core 0.1.23 或更新版本。
 - herdr 终端里的会话可以在手机上换模型和思考等级，等 omp 空闲时在终端里执行 `/model` 和 `/effort`。可选模型与手机新建的会话一致；omp 拒绝切换时会显示原因。
 - 对话页顶部的错误提示改为带阴影的不透明卡片，浅色和深色模式下都看得清，不再是压在消息上的透明条。
 

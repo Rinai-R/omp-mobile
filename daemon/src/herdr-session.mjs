@@ -8,11 +8,13 @@
  *   message; no word-by-word stream without the omp-mobile extension).
  * - Running or not: herdr's status for the terminal (omp reports it).
  * - Input: `terminal.send`, which waits for the owner's draft; a stop is
- *   `terminal.interrupt`. A message with photos is sent from inside omp by
- *   the omp-mobile plugin there (`prompt-bridge.mjs`): pasted into the
- *   terminal, a photo would land in the owner's draft. A model or
- *   thinking-level change is omp's own `/model` or `/effort`, typed while omp
- *   is idle; the session file then records it.
+ *   `terminal.interrupt`. Photos go beside the terminal (`terminal.put`) and
+ *   their paths are pasted into omp's composer first: omp attaches a pasted
+ *   image path as that image, and holds the text and Enter that follow until
+ *   it has. The owner is not typing in that terminal while the phone drives it
+ *   (the paste does not wait for a draft). A model or thinking-level change is
+ *   omp's own `/model` or `/effort`, typed while omp is idle; the session file
+ *   then records it.
  * - A dialog (tool approval, a question): its screen text, answered with
  *   keys, and only while that same dialog is still up.
  * - A tool approval the omp-mobile plugin in that omp lists (OMP 19.4.3 and
@@ -25,7 +27,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { answerPath, approvalChoices, readApprovals, removeAnswer, writeJson } from "./approval-bridge.mjs";
-import { inboxOpen, takeResult, withdrawPrompt, writePrompt } from "./prompt-bridge.mjs";
 import { runsOmp } from "./herdr.mjs";
 import { readSessionMessages } from "./omp-sessions.mjs";
 
@@ -43,13 +44,13 @@ const SETTLE_READS = 12;
 const SETTINGS_TAIL_BYTES = 4 * 1024 * 1024;
 /** How long a typed `/model` or `/effort` gets to show up in the session file. */
 const COMMAND_WAIT_MS = 8_000;
-/** How long the plugin gets to take a message with photos (it looks every 500 ms), and omp to admit it. */
-const CLAIM_WAIT_MS = 3_000;
-const ADMIT_WAIT_MS = 30_000;
+/** A photo's file name beside the terminal ends in the extension omp knows the image by. */
+const PHOTO_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+/** herdr's `terminal.put` takes at most this many bytes per file (herdr-core `put.rs` `MAX_BYTES`, 8 << 20). */
+export const MAX_PUT_BYTES = 8 << 20;
 /** What omp shows when `/model` or `/effort` changed nothing (its `showError` texts): the reason the phone is shown. */
 const COMMAND_FAILURE = /(Unknown model: [^\n]*|No API key for [^\n]*|Unknown thinking level: [^\n]*|[^\s│]+ has no adjustable thinking level\.)/g;
 const BLOCKED = "omp is waiting for an answer in the terminal; answer it first.";
-const NO_INBOX = "The omp-mobile plugin in that terminal's omp does not take photos yet: update omp-mobile on that computer (omp plugin install omp-mobile), then run /restart in that terminal.";
 
 /** The keys a phone may press in a terminal dialog: moving, choosing, answering yes/no, leaving. */
 const DIALOG_KEYS = new Set(["enter", "esc", "up", "down", "left", "right", "tab", "shift+tab", "space", "backspace", "y", "n", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
@@ -156,8 +157,8 @@ export class HerdrSession extends EventEmitter {
   constructor(options) {
     super();
     this.via = "herdr";
-    // Photos once `start` finds the plugin's inbox for this omp.
-    this.capabilities = Object.freeze({ stream: "message", models: true, images: false, approvals: "keys" });
+    // Photos need a herdr that can paste into its terminals.
+    this.capabilities = Object.freeze({ stream: "message", models: true, images: options.herdr.canPaste, approvals: "keys" });
     this.herdr = options.herdr;
     this.address = options.address;
     this.pid = options.pid;
@@ -168,11 +169,9 @@ export class HerdrSession extends EventEmitter {
     this.listModels = options.listModels;
     /** How long a typed `/model` or `/effort` gets to show up in the session file. */
     this.commandWaitMs = COMMAND_WAIT_MS;
-    this.claimWaitMs = CLAIM_WAIT_MS;
-    this.admitWaitMs = ADMIT_WAIT_MS;
     /** The models last listed, for the thinking levels of the current one. */
     this.models = undefined;
-    /** Input into the session, one at a time and in order: a message with photos goes in before the text after it. */
+    /** Input into the terminal, one at a time: a photo's paste and its text must not interleave with another's. */
     this.typing = Promise.resolve();
     /** Setting changes read from the session file since the session opened, by kind. */
     this.changes = { model: 0, thinking: 0 };
@@ -202,7 +201,6 @@ export class HerdrSession extends EventEmitter {
     if (!this.isOurs(terminal)) throw new Error("that herdr terminal is not running this omp");
     this.terminal = terminal;
     this.settings = settingsOf(this.sessionFile);
-    this.capabilities = Object.freeze({ ...this.capabilities, images: inboxOpen(this.sessionFile, this.pid, this.sessionId) });
     this.offset = statSync(this.sessionFile).size;
     this.herdr.on("terminal", this.onTerminal);
     this.herdr.on("gone", this.onGone);
@@ -446,7 +444,7 @@ export class HerdrSession extends EventEmitter {
     return { messages: read?.messages ?? [], base: read?.base ?? 0 };
   }
 
-  /** One input into the session at a time, in the order asked. */
+  /** One input into the terminal at a time, in the order asked. */
   exclusive(work) {
     const run = this.typing.then(work, work);
     this.typing = run.catch(() => undefined);
@@ -454,47 +452,40 @@ export class HerdrSession extends EventEmitter {
   }
 
   /**
-   * Text alone is typed into the terminal like the owner would: herdr waits until their own draft is sent or
-   * cleared. With photos, the omp-mobile plugin there sends text and photos as one message from inside omp,
-   * leaving the composer, and whatever the owner is writing in it, alone.
+   * Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared.
+   * Photos go first, pasted as their paths: omp attaches them and holds the text and its Enter until it has.
    * @param {string} text
    * @param {{type: "image", data: string, mimeType: string}[]} [images]
    */
   async prompt(text, images = []) {
-    if (images.length > 0 && !inboxOpen(this.sessionFile, this.pid, this.sessionId)) throw new Error(NO_INBOX);
+    if (images.length > 0 && !this.capabilities.images) {
+      throw new Error("This computer's herdr-core cannot paste photos into its terminals. Update it there (hc update), then open the session again.");
+    }
+    for (const [index, image] of images.entries()) {
+      if (Buffer.byteLength(image.data, "base64") > MAX_PUT_BYTES) throw new Error(`photo ${index + 1}: herdr takes photos up to 8 MB`);
+    }
     return this.exclusive(async () => {
-      this.ensureOmp();
-      if (images.length > 0) return this.sendThroughPlugin(text, images);
+      const terminal = this.ensureOmp();
       try {
+        if (images.length > 0) {
+          // Pasted into a dialog, a path would answer it: photos only go to omp's composer.
+          if (terminal.status?.state === "blocked") throw Object.assign(new Error(BLOCKED), { kind: "blocked" });
+          const stamp = Date.now();
+          const paths = [];
+          for (const [index, image] of images.entries()) {
+            paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
+          }
+          // One paste per photo: a single path is an image to omp even when its folder has spaces.
+          await this.herdr.paste(this.address, paths);
+          // Without text, Enter alone sends the photos waiting in the composer.
+          if (text.trim() === "") return await this.herdr.keys(this.address, ["enter"]);
+        }
         return await this.herdr.send(this.address, text);
       } catch (error) {
         if (error?.kind === "blocked") throw new Error(BLOCKED);
         throw error;
       }
     });
-  }
-
-  /** Leave the message for the plugin and wait for omp's word; one nobody takes is withdrawn, so it is never sent late. */
-  async sendThroughPlugin(text, images) {
-    const id = randomUUID();
-    writePrompt(this.sessionFile, { pid: this.pid, sessionId: this.sessionId, id, text, images, at: Date.now() });
-    const started = Date.now();
-    let claimed = false;
-    for (;;) {
-      const result = takeResult(this.sessionFile, id);
-      if (result !== undefined) {
-        if (!result.ok) throw new Error(`omp did not take the message: ${result.error ?? "no reason given"}`);
-        return undefined;
-      }
-      const waited = Date.now() - started;
-      if (!claimed && waited > this.claimWaitMs) {
-        if (withdrawPrompt(this.sessionFile, id)) throw new Error(NO_INBOX);
-        claimed = true;
-      }
-      if (waited > this.admitWaitMs) throw new Error("omp took the message but did not say whether it went in; look at the terminal.");
-      if (this.closed) throw new Error("that herdr terminal is not running omp any more");
-      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-    }
   }
 
   async abort() {
