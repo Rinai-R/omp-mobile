@@ -154,9 +154,13 @@ const FlightContext = createContext<SendFlight | undefined>(undefined);
  */
 const LiveContext = createContext<{ live: boolean; turns: Map<string, "watched" | "played"> }>({ live: false, turns: new Map() });
 
+/** Told which row a finger went down on: a long press there may start a text selection the list holds still for. */
+const RowTouchContext = createContext<((id: string) => void) | undefined>(undefined);
+
 /**
  * Holds which turns are folded, for the rows under it; `pin` keeps a tapped
- * row in place as it opens; `onMessageAction` opens a message's actions.
+ * row in place as it opens; `onMessageAction` opens a message's actions;
+ * `onRowTouch` hears which row a finger went down on.
  */
 export function TranscriptFolds({
   children,
@@ -164,8 +168,10 @@ export function TranscriptFolds({
   onMessageAction,
   flight,
   live = false,
+  onRowTouch,
 }: {
   children: ReactNode;
+  onRowTouch?: (id: string) => void;
   pin?: ListPin;
   onMessageAction?: (item: MessageItem) => void;
   flight?: SendFlight;
@@ -188,7 +194,9 @@ export function TranscriptFolds({
       <MessageActionContext.Provider value={onMessageAction}>
         <FlightContext.Provider value={flight}>
           <LiveContext.Provider value={liveValue}>
-            <FoldContext.Provider value={value}>{children}</FoldContext.Provider>
+            <RowTouchContext.Provider value={onRowTouch}>
+              <FoldContext.Provider value={value}>{children}</FoldContext.Provider>
+            </RowTouchContext.Provider>
           </LiveContext.Provider>
         </FlightContext.Provider>
       </MessageActionContext.Provider>
@@ -244,7 +252,7 @@ function TranscriptRowImpl({ row, machine, cwd, animate, onOpenStep }: RowProps)
   }
   // Always the same wrapper: switching it off after the first frame would remount the row.
   return (
-    <Enter animate={animate && !flying} gap={hidden ? 0 : row.gap}>
+    <Enter id={row.id} animate={animate && !flying} gap={hidden ? 0 : row.gap}>
       {hidden ? null : body}
     </Enter>
   );
@@ -304,15 +312,16 @@ export const TranscriptRow = memo(
 /** A live row's entrance: a short fade and an 8 dp rise (just the fade under reduced motion). */
 const RISE = 8;
 
-function Enter({ animate, gap, children }: { animate: boolean; gap: number; children: ReactNode }): ReactNode {
+function Enter({ id, animate, gap, children }: { id: string; animate: boolean; gap: number; children: ReactNode }): ReactNode {
   const value = useEnter(220, !animate);
+  const touched = useContext(RowTouchContext);
   const reduced = useReducedMotion();
   const entrance = useAnimatedStyle(() => {
     const v = value.get();
     return { opacity: v, transform: [{ translateY: reduced ? 0 : (1 - v) * RISE }] };
   }, [reduced]);
   return (
-    <Reanimated.View style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]}>
+    <Reanimated.View style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]} onTouchStart={touched === undefined ? undefined : () => touched(id)}>
       {children}
     </Reanimated.View>
   );
