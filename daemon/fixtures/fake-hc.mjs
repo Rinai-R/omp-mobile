@@ -2,7 +2,8 @@
 /**
  * A fake `hc connect` for tests: herdr-core's JSON-RPC lines over stdio, its
  * terminals read from the JSON file FAKE_HC_STATE (re-read on every call, so a
- * test changes the world by rewriting it), every call appended to FAKE_HC_LOG.
+ * test changes the world by rewriting it; see world-file.mjs for how it is
+ * written), every call appended to FAKE_HC_LOG.
  * `events.subscribe` answers with a snapshot, then reports each change of a
  * terminal it sees in the file as an event, with a heartbeat.
  * `hello` with `framed` switches to herdr's frames: `terminal.attach` opens a
@@ -11,10 +12,13 @@
  * (`╰─ …` its last line), by `pasteAs[t]`: "image" (default: one image chip
  * per pasted path), "text" (the paths stay as text, with omp's status), or
  * "nothing" (no change). `keepOnCtrlU` leaves the composer as it is; `ctrlUShows`
- * is what Ctrl+U leaves on it (omp's prediction coming back).
+ * is what Ctrl+U leaves on it (omp's prediction coming back). As on a loaded
+ * machine: `slowPaste` (ms) takes a paste that much later, `lingerOnKill` (ms)
+ * keeps a killed connection going that long before it exits.
  * Never talks to a real herdr-core.
  */
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
+import { readWorld, writeWorld } from "./world-file.mjs";
 
 if (process.argv[2] !== "connect") {
   process.stderr.write("fake hc: only `connect`\n");
@@ -25,7 +29,7 @@ const logFile = process.env.FAKE_HC_LOG;
 const METHODS = ["hello", "terminal.list", "terminal.get", "terminal.read", "terminal.send", "terminal.keys", "terminal.interrupt", "terminal.put", "terminal.attach", "events.subscribe"];
 const FEATURES = ["framed", "attach", "events", "status", "automatic_input"];
 
-const world = () => JSON.parse(readFileSync(stateFile, "utf8"));
+const world = () => readWorld(stateFile);
 let framed = false;
 const frame = (channel, kind, payload) => {
   const head = Buffer.alloc(9);
@@ -35,10 +39,17 @@ const frame = (channel, kind, payload) => {
   process.stdout.write(Buffer.concat([head, payload]));
 };
 const out = (value) => (framed ? frame(0, 0, Buffer.from(JSON.stringify(value))) : process.stdout.write(`${JSON.stringify(value)}\n`));
+// Each call with the pid of the connection that took it: a test can wait for a connection it had killed to be gone.
 const log = (value) => {
-  if (logFile) appendFileSync(logFile, `${JSON.stringify(value)}\n`);
+  if (logFile) appendFileSync(logFile, `${JSON.stringify({ ...value, pid: process.pid })}\n`);
 };
 const find = (name) => world().terminals.find((terminal) => terminal.address === name || terminal.name === name);
+
+process.on("SIGTERM", () => {
+  const linger = world().lingerOnKill;
+  if (Number.isInteger(linger)) setTimeout(() => process.exit(143), linger);
+  else process.exit(143);
+});
 
 /**
  * Replace the composer line (the screen's last `╰─` line) of terminal `address`, with `status` lines above it.
@@ -51,7 +62,7 @@ function setComposer(address, composer, status = [], onlyIfShown = false) {
   if (at === -1 && onlyIfShown) return;
   if (at !== -1) lines.splice(at, 1);
   state.screens = { ...state.screens, [address]: [...lines.filter((line) => line !== ""), ...status, `╰─ ${composer}`].join("\n") };
-  writeFileSync(stateFile, JSON.stringify(state));
+  writeWorld(stateFile, state);
 }
 
 function pasted(address, text) {
@@ -92,8 +103,15 @@ process.stdin.on("data", (chunk) => {
       if (world().exitOnPaste === true) process.exit(1);
       if (world().hangPaste !== true) frame(channel, 2, Buffer.alloc(0));
     } else {
-      log({ method: "input", params: { terminal: channels.get(channel), kind, text: payload.toString("utf8") } });
-      pasted(channels.get(channel), payload.toString("utf8"));
+      const terminal = channels.get(channel);
+      const text = payload.toString("utf8");
+      const take = () => {
+        log({ method: "input", params: { terminal, kind, text } });
+        pasted(terminal, text);
+      };
+      const slow = world().slowPaste;
+      if (Number.isInteger(slow)) setTimeout(take, slow);
+      else take();
     }
   }
 });
@@ -123,7 +141,7 @@ function onCall(line) {
       const queue = state.screenSeq?.[params.terminal];
       if (Array.isArray(queue) && queue.length > 0) {
         const text = queue.shift();
-        writeFileSync(stateFile, JSON.stringify(state));
+        writeWorld(stateFile, state);
         return ok({ text, complete: true, how: "screen" });
       }
       return ok({ text: state.screens?.[params.terminal] ?? "", complete: true, how: "screen" });
@@ -159,12 +177,7 @@ function onCall(line) {
       let last = new Map(state.terminals.map((terminal) => [terminal.address, JSON.stringify(terminal)]));
       clearInterval(watching);
       watching = setInterval(() => {
-        let now;
-        try {
-          now = world();
-        } catch {
-          return;
-        }
+        const now = world();
         if (now.down === true) process.exit(1);
         const next = new Map(now.terminals.map((terminal) => [terminal.address, JSON.stringify(terminal)]));
         for (const [address, text] of next) {
