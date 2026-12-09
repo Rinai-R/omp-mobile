@@ -1,20 +1,25 @@
 /**
- * A session whose omp runs in a herdr terminal, driven through herdr instead of
- * being taken over: the owner keeps their omp on the computer, the phone is
- * one more way into it. To the daemon it looks like an `RpcSession` (the same
- * events and calls), so `SessionEntry` and the phone protocol do not change.
+ * A session whose omp runs in a terminal the owner keeps (a herdr terminal, a
+ * Rex block), driven through that terminal host instead of being taken over:
+ * the owner keeps their omp on the computer, the phone is one more way into it.
+ * To the daemon it looks like an `RpcSession` (the same events and calls), so
+ * `SessionEntry` and the phone protocol do not change.
+ *
+ * The host (`herdr.mjs`, `rex.mjs`) lists its terminals in one shape (address,
+ * foreground process, the status omp reported, when it did), says when one
+ * changes or goes, and types into one; everything else is here, once.
  *
  * - Messages: read from the session file as omp appends them (one event per
  *   message; no word-by-word stream without the omp-mobile extension).
- * - Running or not: herdr's status for the terminal (omp reports it).
- * - Input: `terminal.send`, which waits for the owner's draft; a stop is
- *   `terminal.interrupt`. Photos go beside the terminal (`terminal.put`) and
- *   their paths are pasted into omp's composer first: omp attaches a pasted
- *   image path as that image, and holds the text and Enter that follow until
- *   it has. The owner is not typing in that terminal while the phone drives it
- *   (the paste does not wait for a draft). A model or thinking-level change is
- *   omp's own `/model` or `/effort`, typed while omp is idle; the session file
- *   then records it.
+ * - Running or not: the host's status for the terminal (omp reports it).
+ * - Input: the host's `send` (herdr waits for the owner's draft; Rex has no
+ *   draft to wait for); a stop is its `interrupt`. Photos go beside the
+ *   terminal (`put`) and their paths are pasted into omp's composer first: omp
+ *   attaches a pasted image path as that image, and holds the text and Enter
+ *   that follow until it has. The owner is not typing in that terminal while
+ *   the phone drives it (the paste does not wait for a draft). A model or
+ *   thinking-level change is omp's own `/model` or `/effort`, typed while omp
+ *   is idle; the session file then records it.
  * - A dialog (tool approval, a question): its screen text, answered with
  *   keys, and only while that same dialog is still up.
  * - A tool approval the omp-mobile plugin in that omp lists (OMP 19.4.3 and
@@ -27,8 +32,24 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { answerPath, approvalChoices, readApprovals, removeAnswer, writeJson } from "./approval-bridge.mjs";
-import { runsOmp } from "./herdr.mjs";
 import { readSessionMessages } from "./omp-sessions.mjs";
+
+/**
+ * Whether a terminal runs omp right now: omp reports itself to the host
+ * (`status.app`) and is the terminal's foreground program. Only such a
+ * terminal is ever typed into; a shell never is.
+ */
+export function runsOmp(terminal) {
+  return terminal?.status?.app === "omp" && terminal?.foreground?.name === "omp" && Number.isInteger(terminal.foreground.pid);
+}
+
+/** Among `terminals`, the one whose omp is process `pid`. */
+export function ompTerminalOf(terminals, pid) {
+  for (const terminal of terminals) {
+    if (runsOmp(terminal) && terminal.foreground.pid === pid) return terminal;
+  }
+  return undefined;
+}
 
 /** How often the session file is looked at for new messages. */
 const TAIL_MS = 250;
@@ -46,8 +67,6 @@ const SETTINGS_TAIL_BYTES = 4 * 1024 * 1024;
 const COMMAND_WAIT_MS = 8_000;
 /** A photo's file name beside the terminal ends in the extension omp knows the image by. */
 const PHOTO_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-/** herdr's `terminal.put` takes at most this many bytes per file (herdr-core `put.rs` `MAX_BYTES`, 8 << 20). */
-export const MAX_PUT_BYTES = 8 << 20;
 /** How long omp gets to attach pasted photos (an 8 MB one takes about 5 s). */
 const ATTACH_WAIT_MS = 30_000;
 const ATTACH_POLL_MS = 150;
@@ -147,11 +166,11 @@ function applySetting(settings, line) {
 /** `provider/id` as omp names a model; an id alone when no provider is known. */
 const modelSpec = (model) => (model === undefined ? undefined : model.provider === undefined ? model.id : `${model.provider}/${model.id}`);
 
-export class HerdrSession extends EventEmitter {
+export class TerminalSession extends EventEmitter {
   /**
    * @param {object} options
-   * @param {import("./herdr.mjs").Herdr} options.herdr
-   * @param {string} options.address the herdr terminal (`t7`)
+   * @param {import("./herdr.mjs").Herdr | import("./rex.mjs").Rex} options.host the terminals' host
+   * @param {string} options.address the terminal (herdr's `t7`, a Rex block id)
    * @param {number} options.pid the omp process that holds the session
    * @param {string} options.sessionId
    * @param {string} options.sessionFile
@@ -161,10 +180,10 @@ export class HerdrSession extends EventEmitter {
    */
   constructor(options) {
     super();
-    this.via = "herdr";
-    // Photos need a herdr that can paste into its terminals.
-    this.capabilities = Object.freeze({ stream: "message", models: true, images: options.herdr.canPaste, approvals: "keys" });
-    this.herdr = options.herdr;
+    this.host = options.host;
+    this.via = this.host.kind;
+    // Photos need a host that can paste into its terminals.
+    this.capabilities = Object.freeze({ stream: "message", models: true, images: this.host.canPaste, approvals: "keys" });
     this.address = options.address;
     this.pid = options.pid;
     this.sessionId = options.sessionId;
@@ -198,20 +217,20 @@ export class HerdrSession extends EventEmitter {
       if (address === this.address) this.follow(terminal);
     };
     this.onGone = (address) => {
-      if (address === this.address) this.end("the herdr terminal is gone");
+      if (address === this.address) this.end(`the ${this.host.name} terminal is gone`);
     };
-    this.onOffline = () => this.end("herdr is not reachable any more");
+    this.onOffline = () => this.end(`${this.host.name} is not reachable any more`);
   }
 
   async start() {
-    const terminal = this.herdr.terminal(this.address);
-    if (!this.isOurs(terminal)) throw new Error("that herdr terminal is not running this omp");
+    const terminal = this.host.terminal(this.address);
+    if (!this.isOurs(terminal)) throw new Error(`that ${this.host.name} terminal is not running this omp`);
     this.terminal = terminal;
     this.settings = settingsOf(this.sessionFile);
     this.offset = statSync(this.sessionFile).size;
-    this.herdr.on("terminal", this.onTerminal);
-    this.herdr.on("gone", this.onGone);
-    this.herdr.on("offline", this.onOffline);
+    this.host.on("terminal", this.onTerminal);
+    this.host.on("gone", this.onGone);
+    this.host.on("offline", this.onOffline);
     this.readBridge();
     this.tail = setInterval(() => this.look(), TAIL_MS);
     this.tail.unref?.();
@@ -242,7 +261,7 @@ export class HerdrSession extends EventEmitter {
   follow(terminal) {
     if (this.closed) return;
     if (!this.isOurs(terminal)) {
-      this.end("omp is no longer running in that herdr terminal");
+      this.end(`omp is no longer running in that ${this.host.name} terminal`);
       return;
     }
     const previous = this.terminal;
@@ -301,7 +320,7 @@ export class HerdrSession extends EventEmitter {
     for (let read = 0; read < SETTLE_READS; read += 1) {
       let dialog;
       try {
-        dialog = dialogOf(await this.herdr.screen(this.address));
+        dialog = dialogOf(await this.host.screen(this.address));
       } catch {
         return undefined;
       }
@@ -428,8 +447,8 @@ export class HerdrSession extends EventEmitter {
 
   /** The terminal is still running our omp; otherwise nothing may be typed into it. */
   ensureOmp() {
-    const terminal = this.herdr.terminal(this.address);
-    if (this.closed || !this.isOurs(terminal)) throw new Error("that herdr terminal is not running omp any more");
+    const terminal = this.host.terminal(this.address);
+    if (this.closed || !this.isOurs(terminal)) throw new Error(`that ${this.host.name} terminal is not running omp any more`);
     return terminal;
   }
 
@@ -442,8 +461,13 @@ export class HerdrSession extends EventEmitter {
       thinkingLevel: this.settings.thinkingLevel,
       via: this.via,
       capabilities: this.capabilities,
-      herdrTerminal: this.address,
+      ...this.where(),
     };
+  }
+
+  /** Where the phone is told the session runs (the terminal's name there). */
+  where() {
+    return this.host.where(this.terminal);
   }
 
   async getMessages() {
@@ -459,7 +483,7 @@ export class HerdrSession extends EventEmitter {
   }
 
   /**
-   * Typed into the terminal like the owner would: herdr waits until their own draft is sent or cleared.
+   * Typed into the terminal like the owner would (herdr waits until their own draft is sent or cleared).
    * Photos go first, pasted as their paths: omp attaches them and holds the text and its Enter until it has.
    * @param {string} text
    * @param {{type: "image", data: string, mimeType: string}[]} [images]
@@ -469,7 +493,9 @@ export class HerdrSession extends EventEmitter {
       throw new Error("This computer's herdr-core cannot paste photos into its terminals. Update it there (hc update), then open the session again.");
     }
     for (const [index, image] of images.entries()) {
-      if (Buffer.byteLength(image.data, "base64") > MAX_PUT_BYTES) throw new Error(`photo ${index + 1}: herdr takes photos up to 8 MB`);
+      if (this.host.maxPhotoBytes !== undefined && Buffer.byteLength(image.data, "base64") > this.host.maxPhotoBytes) {
+        throw new Error(`photo ${index + 1}: ${this.host.name} takes photos up to ${this.host.maxPhotoBytes / (1 << 20)} MB`);
+      }
       const problem = imageProblem(Buffer.from(image.data, "base64"), image.mimeType);
       if (problem !== undefined) throw new Error(`photo ${index + 1}: ${problem}`);
     }
@@ -481,9 +507,9 @@ export class HerdrSession extends EventEmitter {
           if (terminal.status?.state === "blocked") throw Object.assign(new Error(BLOCKED), { kind: "blocked" });
           await this.pastePhotos(images);
           // Without text, Enter alone sends the photos waiting in the composer.
-          if (text.trim() === "") return await this.herdr.keys(this.address, ["enter"]);
+          if (text.trim() === "") return await this.host.keys(this.address, ["enter"]);
         }
-        return await this.herdr.send(this.address, text);
+        return await this.host.send(this.address, text);
       } catch (error) {
         if (error?.kind === "blocked") throw new Error(BLOCKED);
         throw error;
@@ -498,7 +524,7 @@ export class HerdrSession extends EventEmitter {
    * decision), so the composer holds only omp's own prediction or hint, which the paste replaces.
    */
   async pastePhotos(images) {
-    const before = await this.herdr.screen(this.address);
+    const before = await this.host.screen(this.address);
     // The line as it was: a prediction may hold `#n` of its own, so chips count only once the line changed.
     const composerBefore = composerOf(before);
     const shown = [...before.matchAll(PASTE_FAILURE)].map((match) => match[1].trim());
@@ -506,14 +532,14 @@ export class HerdrSession extends EventEmitter {
     const ours = (composer) => composer.includes(`omp-mobile-${stamp}-`);
     const paths = [];
     for (const [index, image] of images.entries()) {
-      paths.push(await this.herdr.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
+      paths.push(await this.host.put(this.address, `omp-mobile-${stamp}-${index + 1}.${PHOTO_EXTENSIONS[image.mimeType]}`, image.data));
     }
     // One paste per photo: a single path is an image to omp even when its folder has spaces.
-    await this.herdr.paste(this.address, paths);
+    await this.host.paste(this.address, paths);
     let failure;
     const deadline = Date.now() + this.attachWaitMs;
     for (;;) {
-      const screen = await this.herdr.screen(this.address);
+      const screen = await this.host.screen(this.address);
       const composer = composerOf(screen);
       const reason = freshReason(shown, [...screen.matchAll(PASTE_FAILURE)].map((match) => match[1].trim()), "");
       if (reason !== undefined) failure = reason;
@@ -523,12 +549,12 @@ export class HerdrSession extends EventEmitter {
       if (failure !== undefined) break;
       await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
     }
-    await this.herdr.keys(this.address, ["ctrl+u"]);
+    await this.host.keys(this.address, ["ctrl+u"]);
     // Cleared: no path of this paste and no chip it added (omp may show its prediction or hint again).
     let cleared = false;
     for (let look = 0; look < 7 && !cleared; look += 1) {
       if (look > 0) await new Promise((resolveWait) => setTimeout(resolveWait, ATTACH_POLL_MS));
-      const composer = composerOf(await this.herdr.screen(this.address));
+      const composer = composerOf(await this.host.screen(this.address));
       cleared = !ours(composer) && chipsIn(composer) <= chipsIn(composerBefore);
     }
     throw new Error(`omp could not attach the photo: ${failure.replace(/\.$/, "")}.${cleared ? "" : " Its path is still in the terminal's input box; clear it there."}`);
@@ -536,7 +562,7 @@ export class HerdrSession extends EventEmitter {
 
   async abort() {
     this.ensureOmp();
-    return this.herdr.interrupt(this.address);
+    return this.host.interrupt(this.address);
   }
 
   /**
@@ -571,11 +597,11 @@ export class HerdrSession extends EventEmitter {
       throw new Error("a dialog takes keys like enter, esc, up, down, y, n");
     }
     this.ensureOmp();
-    const now = await this.herdr.call("terminal.get", { terminal: this.address });
+    const now = await this.host.read(this.address);
     if (!this.isOurs(now) || now.status?.state !== "blocked" || now.status_ms !== dialog.statusMs) {
       throw new Error("The dialog in the terminal changed; look at it again.");
     }
-    if (hash(dialogOf(await this.herdr.screen(this.address))) !== dialog.hash) {
+    if (hash(dialogOf(await this.host.screen(this.address))) !== dialog.hash) {
       // The phone holds an old copy (or one read before omp finished drawing): send the dialog as it is now.
       this.dialogs.delete(id);
       this.extensionRequests.delete(id);
@@ -585,18 +611,18 @@ export class HerdrSession extends EventEmitter {
     }
     if (!this.dialogs.delete(id)) throw new Error("unknown or already answered dialog");
     this.extensionRequests.delete(id);
-    await this.herdr.keys(this.address, keys);
+    await this.host.keys(this.address, keys);
     this.emit("approval-resolved", { id, reason: "answered" });
     // Still asking (moved a selection, or the next question): show it again.
     const again = setTimeout(() => {
-      const terminal = this.herdr.terminal(this.address);
+      const terminal = this.host.terminal(this.address);
       if (!this.closed && terminal?.status?.state === "blocked") void this.openDialog(terminal);
     }, AFTER_KEYS_MS);
     again.unref?.();
   }
 
   async subagents() {
-    throw new Error("a herdr session lists subagents from its files");
+    throw new Error("a terminal session lists subagents from its files");
   }
 
   /** The models omp here may switch to: what a session's own omp lists. */
@@ -650,7 +676,7 @@ export class HerdrSession extends EventEmitter {
       const before = this.changes[kind];
       // The reasons on screen now are older commands': only one shown after this command is its own.
       const shown = await this.reasonsOnScreen();
-      await this.herdr.send(this.address, text);
+      await this.host.send(this.address, text);
       const deadline = Date.now() + this.commandWaitMs;
       while (Date.now() < deadline) {
         this.readAppended();
@@ -665,7 +691,7 @@ export class HerdrSession extends EventEmitter {
   /** omp's refusals on the screen, top to bottom; undefined when the screen cannot be read. */
   async reasonsOnScreen() {
     try {
-      return [...(await this.herdr.screen(this.address)).matchAll(COMMAND_FAILURE)].map((match) => match[1].trim());
+      return [...(await this.host.screen(this.address)).matchAll(COMMAND_FAILURE)].map((match) => match[1].trim());
     } catch {
       return undefined;
     }
@@ -674,12 +700,12 @@ export class HerdrSession extends EventEmitter {
   detach() {
     clearInterval(this.tail);
     clearInterval(this.ownerCheck);
-    this.herdr.off("terminal", this.onTerminal);
-    this.herdr.off("gone", this.onGone);
-    this.herdr.off("offline", this.onOffline);
+    this.host.off("terminal", this.onTerminal);
+    this.host.off("gone", this.onGone);
+    this.host.off("offline", this.onOffline);
   }
 
-  /** The session cannot go on through herdr: phones are told, and reopening finds out what holds it now. */
+  /** The session cannot go on through its terminal host: phones are told, and reopening finds out what holds it now. */
   end(reason) {
     if (this.closed) return;
     this.closed = true;

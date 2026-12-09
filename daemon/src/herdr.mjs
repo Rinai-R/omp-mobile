@@ -15,6 +15,7 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
+import { ompTerminalOf } from "./terminal-session.mjs";
 
 /** The protocol generation this client speaks, and the calls it needs. */
 const GENERATION = 1;
@@ -22,8 +23,10 @@ const NEEDED = ["terminal.list", "terminal.get", "terminal.read", "terminal.send
 const CALL_TIMEOUT_MS = 15_000;
 /** `terminal.send` waits for the owner's draft (up to a minute) before typing: it gets longer. */
 const SEND_TIMEOUT_MS = 90_000;
-/** A photo goes to herdr as base64 in one `terminal.put` call: at most 8 MB (herdr's limit; HerdrSession refuses more). */
+/** A photo goes to herdr as base64 in one `terminal.put` call: at most 8 MB (herdr's limit; TerminalSession refuses more). */
 const PUT_TIMEOUT_MS = 60_000;
+/** herdr's `terminal.put` takes at most this many bytes per file (herdr-core `put.rs` `MAX_BYTES`, 8 << 20). */
+export const MAX_PUT_BYTES = 8 << 20;
 const PASTE_TIMEOUT_MS = 10_000;
 /** What pasting needs: a file beside the terminal, a stream into it, and input that is not a person's typing. */
 const PASTE_METHODS = ["terminal.put", "terminal.attach"];
@@ -230,15 +233,6 @@ async function pasteInto(bin, env, address, texts, timeoutMs) {
 }
 
 /**
- * Whether a terminal runs omp right now: omp reports itself to herdr
- * (`status.app`) and is the terminal's foreground program. Only such a
- * terminal is ever typed into; a shell never is.
- */
-export function runsOmp(terminal) {
-  return terminal?.status?.app === "omp" && terminal?.foreground?.name === "omp" && Number.isInteger(terminal.foreground.pid);
-}
-
-/**
  * herdr's terminals and the calls into them. Emits `terminal` (address, the
  * terminal as read now) on every change, `gone` (address) when one ends, and
  * `online` / `offline`.
@@ -247,6 +241,9 @@ export class Herdr extends EventEmitter {
   /** @param {{bin?: string, env?: NodeJS.ProcessEnv, log?: (line: string) => void, pasteTimeoutMs?: number}} [options] */
   constructor(options = {}) {
     super();
+    this.kind = "herdr";
+    this.name = "herdr";
+    this.maxPhotoBytes = MAX_PUT_BYTES;
     this.bin = options.bin ?? "hc";
     this.env = clientEnv(options.env ?? process.env);
     this.log = options.log ?? (() => undefined);
@@ -262,6 +259,8 @@ export class Herdr extends EventEmitter {
     this.events = undefined;
     this.retry = undefined;
     this.silence = undefined;
+    /** Why the last try failed, once logged: a herdr that stays away is logged once, not every retry. */
+    this.problem = undefined;
     /** What the connected herdr offers, from its `hello`. */
     this.methods = [];
     this.features = [];
@@ -300,9 +299,12 @@ export class Herdr extends EventEmitter {
       this.armSilence();
       this.online = true;
       this.failures = 0;
+      this.problem = undefined;
       this.emit("online");
     } catch (error) {
-      this.log(`herdr: not available (${error instanceof Error ? error.message : String(error)}); sessions open without it`);
+      const problem = error instanceof Error ? error.message : String(error);
+      if (problem !== this.problem) this.log(`herdr: not available (${problem}); sessions open without it`);
+      this.problem = problem;
       this.drop();
     }
   }
@@ -371,15 +373,21 @@ export class Herdr extends EventEmitter {
 
   /** The herdr terminal whose omp is process `pid`; undefined when there is none (or herdr is offline). */
   ompTerminal(pid) {
-    if (!this.online) return undefined;
-    for (const terminal of this.terminals.values()) {
-      if (runsOmp(terminal) && terminal.foreground.pid === pid) return terminal;
-    }
-    return undefined;
+    return this.online ? ompTerminalOf(this.terminals.values(), pid) : undefined;
   }
 
   terminal(address) {
     return this.terminals.get(address);
+  }
+
+  /** The terminal as herdr has it now (not the copy the last event left). */
+  read(address) {
+    return this.call("terminal.get", { terminal: address });
+  }
+
+  /** What the phone is told about where the session runs (`herdrTerminal` for apps before Rex). */
+  where(terminal) {
+    return { terminal: terminal.address, herdrTerminal: terminal.address };
   }
 
   call(method, params, timeoutMs) {

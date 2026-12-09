@@ -237,7 +237,7 @@ test("the daemon shows who holds a session, refuses to open it with that, and ta
   const owner = fakeOwner(join(root, "daemon"), { lock: join(ownersDir, `${id}.lock`), sessionFile: file, sessionId: id, mode: "polite" });
   await owner.ready;
   const options = {
-    ...parseArgs(["--omp-home", home, "--registry-file", join(root, "registry.json"), "--port", "0"]),
+    ...parseArgs(["--omp-home", home, "--registry-file", join(root, "registry.json"), "--port", "0", "--rex", "off"]),
     omp: fakeRpcOmp(root),
     takeoverTimings: FAST,
     log: () => undefined,

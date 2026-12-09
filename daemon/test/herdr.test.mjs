@@ -13,8 +13,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readWorld, writeWorld } from "../fixtures/world-file.mjs";
 import { answerPath, approvalsPath, writeJson } from "../src/approval-bridge.mjs";
-import { Herdr } from "../src/herdr.mjs";
-import { MAX_PUT_BYTES, composerOf, freshReason, imageProblem } from "../src/herdr-session.mjs";
+import { Herdr, MAX_PUT_BYTES } from "../src/herdr.mjs";
+import { composerOf, freshReason, imageProblem } from "../src/terminal-session.mjs";
 import { Daemon, SessionEntry } from "../src/server.mjs";
 import { EventEmitter } from "node:events";
 
@@ -157,9 +157,12 @@ test("a herdr that does not answer leaves the daemon offline, not failing", asyn
   } finally {
     herdr.close();
   }
-  const missing = new Herdr({ bin: join(fake.dir, "no-such-hc"), env: fake.env });
+  const lines = [];
+  const missing = new Herdr({ bin: join(fake.dir, "no-such-hc"), env: fake.env, log: (line) => lines.push(line) });
+  await missing.start();
   await missing.start();
   assert.equal(missing.online, false);
+  assert.equal(lines.length, 1, "a herdr that stays away is logged once, not at every retry");
   missing.close();
 });
 
