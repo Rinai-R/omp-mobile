@@ -37,7 +37,7 @@ import { ApprovalBlock, ApprovalSpans } from "./ApprovalContent";
 const KEY_LABELS: Record<string, string> = { up: "↑", down: "↓", left: "←", right: "→", enter: "Enter", esc: "Esc", tab: "Tab", space: "Space", y: "y", n: "n" };
 
 /**
- * Native presentation of OMP's six dialog methods, and of a herdr terminal's dialog (`keys`: its screen, answered
+ * Native presentation of OMP's six dialog methods, and of a herdr or Rex terminal's dialog (`keys`: its screen, answered
  * with keys). Closing the view never answers the question.
  */
 export function ApprovalSheet({
@@ -162,7 +162,7 @@ export function ApprovalSheet({
   const expired = request.expiresAt !== undefined && now >= request.expiresAt;
   const requiresUpgrade =
     (request.method === "form" || request.method === "ask") && !canValidate;
-  // A dialog in a herdr terminal: shown as the terminal draws it, answered with keys.
+  // A dialog in a herdr or Rex terminal: shown as the terminal draws it, answered with keys.
   const keysMode = request.method === "keys";
   const supported =
     form !== undefined ||

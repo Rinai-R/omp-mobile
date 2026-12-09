@@ -45,9 +45,12 @@ export interface SessionSummary {
   openElsewhere?: boolean;
   /** That process, from daemons that offer the `takeover` feature. */
   owner?: SessionOwner;
-  /** `herdr`: its omp runs in a herdr terminal and opens through herdr, without a takeover. */
-  via?: "rpc" | "herdr";
+  /** `herdr` / `rex`: its omp runs in a herdr terminal or a Rex block and opens through it, without a takeover. */
+  via?: SessionVia;
   capabilities?: SessionCapabilities;
+  /** Where in herdr or Rex it runs: the herdr terminal (`t7`), or the Rex session's name. */
+  terminal?: string;
+  /** The herdr terminal, as daemons before Rex name it. */
   herdrTerminal?: string;
   /** OMP questions and tool approvals waiting for an answer (live sessions, newer daemons). */
   waiting?: number;
@@ -79,11 +82,14 @@ export interface SearchResult {
 }
 
 /**
- * What the phone may do in a session (daemons with the `herdr` feature). A
- * session whose omp runs in a herdr terminal has the owner's omp, reached
- * through herdr: whole messages instead of a word-by-word stream, no model
- * switching or photos, and terminal dialogs answered with keys.
+ * What the phone may do in a session (daemons with the `herdr` or `rex`
+ * feature). A session whose omp runs in a herdr terminal or a Rex block has
+ * the owner's omp, reached through that terminal: whole messages instead of a
+ * word-by-word stream, and terminal dialogs answered with keys.
  */
+/** How the phone reaches a session's omp: the daemon's own process, or a terminal the owner keeps in herdr or Rex. */
+export type SessionVia = "rpc" | "herdr" | "rex";
+
 export interface SessionCapabilities {
   stream: "delta" | "message";
   models: boolean;
@@ -92,10 +98,12 @@ export interface SessionCapabilities {
 }
 
 export interface SessionState {
-  /** `herdr`: the omp in the owner's herdr terminal; absent: the daemon's own omp. */
-  via?: "rpc" | "herdr";
+  /** `herdr` / `rex`: the omp in the owner's herdr terminal or Rex block; absent: the daemon's own omp. */
+  via?: SessionVia;
   capabilities?: SessionCapabilities;
-  /** The herdr terminal (`t7`) when `via` is `herdr`. */
+  /** Where it runs when `via` is `herdr` or `rex`: the herdr terminal (`t7`), or the Rex session's name. */
+  terminal?: string;
+  /** The herdr terminal, as daemons before Rex name it. */
   herdrTerminal?: string;
   model?: { provider?: string; id?: string; name?: string };
   thinkingLevel?: string;
