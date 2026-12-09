@@ -167,6 +167,18 @@ A session in a herdr terminal is not run by the daemon, so its omp has no RPC ch
 
 An approval that is not answerable (provider safety checks, `tools.restrictedFolders`) stays a terminal dialog answered with keys. With an older OMP, or without the plugin in that omp, nothing is listed and every dialog is answered with keys.
 
+## Terminal hosts: herdr and Rex
+
+A session whose omp runs in a terminal the owner keeps is a `TerminalSession` (`daemon/src/terminal-session.mjs`) over a host: `Herdr` (`herdr.mjs`) or `Rex` (`rex.mjs`). A host lists its terminals in one shape (`address`, `foreground {pid, name}`, `status {app, state, kind, msg}`, `status_ms`), emits `terminal` / `gone` / `online` / `offline`, and offers `send`, `paste`, `put`, `keys`, `interrupt`, `screen`, `read` and `where`. Messages, approvals, dialogs, photos, model changes and files are the session's, once, for both. The daemon asks each host in turn which terminal runs a session's owner pid.
+
+Rex differs from herdr in these places:
+
+- **Connection:** one WebSocket to the server's `/api/control` (`rex.control.v1`, API revision 24 or the connection is closed) over the Unix socket `rex whoami --json --autostart=false` names (`rex` on PATH, else Rex.app's bundled CLI; `--rex-socket` skips the lookup). `session.attach_all {event_scope: "all"}` lists the sessions and starts every block's events; `session.list_blocks` then each terminal block's `process` and `program_status` give the snapshot. A `process_changed`, `program_status_changed`, `program_status_removed` or `child_exited` block event re-reads that block; `block_closed` and `session_destroyed` forget it. The connection closing drops every block and retries with backoff.
+- **Status:** the root `program_status` record (omp's OSC 7501), counted only while its `owner.pid` is the block's foreground pid; `status_ms` is its `updated_at`. A terminal's name on the phone is its Rex session's label.
+- **Input:** `block.event` `paste` (bracketed when omp has bracketed paste on) and `key` events (`enter`, `escape`, `arrow_*`, `tab` with `shift`, `key_y`, `digit_1`… with their text, `key_u` with `ctrl`). Rex has no draft gate: a send is a paste and Enter. Stop is Escape.
+- **Photos:** written to the daemon's temp folder (`omp-mobile-rex-photos`, 0700, files 0600) on this computer, where the block's omp runs, and their paths pasted; no 8 MB limit.
+- **Screen:** `format {format: text, trim, max_bytes}` and `blob_read` from the tail, cut to the block's rows.
+
 ## Input into a herdr session
 
 A herdr session's prompt is typed into the terminal (`terminal.send`, which waits for the owner's draft). Photos and model changes go in the same way, as the owner would do them there:
@@ -223,6 +235,8 @@ The app's text lives in two catalogs, `app/src/i18n/en.ts` and `app/src/i18n/zh-
 | `daemon/src/qr.mjs` | Terminal QR code |
 | `daemon/src/session-files.mjs` | What a session may hand over: written and mentioned paths, the checks, streaming a file |
 | `daemon/src/omp-extension.mjs` | The OMP plugin: `/mobile`, starting and stopping the background daemon, the pairing widget, answering a takeover, listing tool approvals for a herdr session |
+| `daemon/src/terminal-session.mjs` | A session whose omp runs in a herdr or Rex terminal: the session file, status, input, dialogs, photos, model changes |
+| `daemon/src/herdr.mjs`, `daemon/src/rex.mjs` | The terminal hosts: herdr-core through `hc connect`, the Rex server through its control API |
 | `daemon/src/approval-bridge.mjs` | A terminal omp's tool approvals and the phone's answers, as files beside the session file; OMP's approval labels |
 | `app/App.tsx` | Routes, machines, probing, notification wiring |
 | `app/src/api.ts` | Daemon REST and the session socket |
