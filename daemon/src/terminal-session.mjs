@@ -420,6 +420,21 @@ export class TerminalSession extends EventEmitter {
       if (entry?.type === "message" && entry.message !== null && typeof entry.message === "object") {
         const message = entry.message;
         this.emit("event", { type: "message_end", message });
+        // A tool call: its card on the phone opens, as a live omp's tool_execution_start opens it (the phone
+        // only attaches a result to a card it has, so without this the card waits for the chat to be reopened).
+        if (message.role === "assistant" && Array.isArray(message.content)) {
+          for (const part of message.content) {
+            if (part?.type !== "toolCall" || typeof part.id !== "string") continue;
+            const intent = typeof part.intent === "string" ? part.intent : part.arguments?.i;
+            this.emit("event", {
+              type: "tool_execution_start",
+              toolCallId: part.id,
+              toolName: part.name,
+              args: part.arguments,
+              ...(typeof intent === "string" ? { intent } : {}),
+            });
+          }
+        }
         // A tool's result: its card on the phone ends, as a live omp's tool_execution_end ends it.
         if (message.role === "toolResult" && typeof message.toolCallId === "string") {
           this.emit("event", {
