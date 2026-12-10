@@ -27,7 +27,8 @@ import { SessionSearchIndex, matchOf, rankRecords, searchTokens, sessionFilesUnd
 import { copyArtifacts, isForkPoint, writeCut } from "./fork.mjs";
 import { RELAY_HEADER, RelayHost } from "./relay.mjs";
 import { Herdr } from "./herdr.mjs";
-import { HerdrSession } from "./herdr-session.mjs";
+import { Rex } from "./rex.mjs";
+import { TerminalSession } from "./terminal-session.mjs";
 import { DEFAULT_RELAY, hostCode, runRelayCli } from "./relay-control.mjs";
 import { listSubagents, subagentDir, subagentTranscript } from "./subagents.mjs";
 import { listSessionFiles, sendSessionFile } from "./session-files.mjs";
@@ -202,7 +203,7 @@ function pendingOf(request) {
 /** The answer fields a phone sends, over the session socket or `POST /sessions/:id/answer`. */
 function answerOf(message) {
   const answer = approvalAnswer(message);
-  // A terminal dialog in a herdr session is answered with key names (`HerdrSession.respondExtension` checks them).
+  // A terminal dialog in a herdr or Rex session is answered with key names (`TerminalSession.respondExtension` checks them).
   if (Array.isArray(message.keys) && message.keys.every((key) => typeof key === "string")) answer.keys = message.keys;
   return answer;
 }
@@ -227,6 +228,7 @@ function parseArgs(argv) {
     relay: "",
     relayDir: DEFAULT_RELAY_DIR,
     herdr: "auto",
+    rex: "auto",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -307,6 +309,19 @@ function parseArgs(argv) {
         options.hc = value;
         i += 1;
         break;
+      case "--rex":
+        if (!["auto", "on", "off"].includes(value)) throw new Error("--rex is auto, on or off");
+        options.rex = value;
+        i += 1;
+        break;
+      case "--rex-bin":
+        options.rexBin = value;
+        i += 1;
+        break;
+      case "--rex-socket":
+        options.rexSocket = resolve(value);
+        i += 1;
+        break;
       case "--relay-dir":
         options.relayDir = resolve(value);
         i += 1;
@@ -356,6 +371,12 @@ user (403 otherwise), before the token is checked. Loopback hosts skip admission
                          into that omp (herdr waits for your draft), stops it, and answers its dialogs with
                          keys, without taking it over. auto (default): when herdr answers; on: refuse a
                          herdr-less takeover; off: never. --hc <path> picks the hc binary (default hc).
+  --rex auto|on|off      The same for a session whose omp runs in a Rex terminal block: the phone pastes
+                         into that omp, stops it, and answers its dialogs with keys, without taking it
+                         over. auto (default): when the Rex server answers; on: refuse a Rex-less takeover;
+                         off: never. --rex-bin <path> picks the rex CLI that says where the server listens
+                         (default: rex on PATH, else Rex.app's); --rex-socket <path> names the server's
+                         Unix socket instead.
 
 Restart (after \`omp plugin upgrade omp-mobile\`; same --state-file):
   omp-mobile restart          Restart the running daemon on the installed code, with its arguments, once no
@@ -749,9 +770,9 @@ class SessionEntry {
       updatedAt: this.updatedAt,
       sessionFile: this.state?.sessionFile,
       origin: "daemon",
-      // How the phone reaches its omp: the daemon's own process, or a herdr terminal the owner keeps.
+      // How the phone reaches its omp: the daemon's own process, or a herdr or Rex terminal the owner keeps.
       via: this.rpc.via ?? "rpc",
-      ...(this.rpc.capabilities !== undefined ? { capabilities: this.rpc.capabilities, herdrTerminal: this.rpc.address } : {}),
+      ...(this.rpc.capabilities !== undefined ? { capabilities: this.rpc.capabilities, ...this.rpc.where() } : {}),
       // OMP questions and tool approvals still waiting for an answer: the session needs the user.
       waiting: this.openRequests().length,
       // The oldest of them, so a list can answer it without opening the session.
@@ -990,9 +1011,23 @@ class Daemon {
     /** @type {RelayHost | undefined} */
     this.relay = undefined;
     if (options.relay) this.buildRelay(options.relay);
+    // `auto` (the command line's default) and `on` look for herdr or Rex; `off`, or a daemon built without the option (tests), never does.
+    const wanted = (mode) => mode === "auto" || mode === "on";
     /** @type {Herdr | undefined} */
-    // `auto` (the command line's default) and `on` look for herdr; `off`, or a daemon built without the option (tests), never does.
-    this.herdr = options.herdr !== "auto" && options.herdr !== "on" ? undefined : new Herdr({ bin: options.hc, env: options.hcEnv, log: (line) => this.log(line) });
+    this.herdr = wanted(options.herdr) ? new Herdr({ bin: options.hc, env: options.hcEnv, log: (line) => this.log(line) }) : undefined;
+    /** @type {Rex | undefined} */
+    this.rex = wanted(options.rex) ? new Rex({ bin: options.rexBin, socket: options.rexSocket, photoDir: options.rexPhotoDir, log: (line) => this.log(line) }) : undefined;
+    /** The terminal hosts whose omp sessions open through them, not by a takeover. */
+    this.hosts = [this.herdr, this.rex].filter((host) => host !== undefined);
+  }
+
+  /** The terminal (and its host) whose omp is process `pid`, in herdr or Rex. */
+  ompTerminal(pid) {
+    for (const host of this.hosts) {
+      const terminal = host.ompTerminal(pid);
+      if (terminal !== undefined) return { host, terminal };
+    }
+    return undefined;
   }
 
   /** The relay host and its loopback tunnel listener; `listen()` or `enableRelay()` starts them. */
@@ -1100,7 +1135,7 @@ class Daemon {
         sessionCount: this.sessions.size,
         cwd: this.options.cwd,
         user: this.user || null,
-        features: this.herdr === undefined ? FEATURES : [...FEATURES, "herdr"],
+        features: [...FEATURES, ...this.hosts.map((host) => host.kind)],
       });
       return;
     }
@@ -1304,11 +1339,11 @@ class Daemon {
       [...dormant, ...others].map(async (session) => {
         const pid = owners?.get(session.id);
         if (pid === undefined) return session;
-        // Held by an omp in a herdr terminal: it opens through herdr, as running or waiting as herdr reports.
-        const terminal = this.herdr?.ompTerminal(pid);
-        if (terminal !== undefined) {
-          const state = terminal.status?.state;
-          return { ...session, via: "herdr", herdrTerminal: terminal.address, status: state === "working" ? "streaming" : "idle", waiting: state === "blocked" ? 1 : 0 };
+        // Held by an omp in a herdr or Rex terminal: it opens through that, as running or waiting as the host reports.
+        const held = this.ompTerminal(pid);
+        if (held !== undefined) {
+          const state = held.terminal.status?.state;
+          return { ...session, via: held.host.kind, ...held.host.where(held.terminal), status: state === "working" ? "streaming" : "idle", waiting: state === "blocked" ? 1 : 0 };
         }
         return { ...session, openElsewhere: true, owner: await this.ownerOf(pid, session.sessionFile) };
       }),
@@ -1492,11 +1527,14 @@ class Daemon {
     // a broken one, and the phone's Take over button needs the 409.
     const owner = (await this.owners())?.get(id);
     if (owner !== undefined) {
-      // An omp the owner runs in herdr: drive it through herdr, nothing is taken over.
-      const terminal = this.herdr?.ompTerminal(owner);
-      if (terminal !== undefined) return this.openThroughHerdr(id, stored, terminal);
+      // An omp the owner runs in herdr or Rex: drive it through that terminal, nothing is taken over.
+      const held = this.ompTerminal(owner);
+      if (held !== undefined) return this.openThroughTerminal(id, stored, held.host, held.terminal);
       if (this.options.herdr === "on" && this.herdr?.online !== true) {
         throw httpError(503, "herdr is not reachable (the daemon runs with --herdr on); start herdr, or take the session over.");
+      }
+      if (this.options.rex === "on" && this.rex?.online !== true) {
+        throw httpError(503, "Rex is not reachable (the daemon runs with --rex on); start Rex, or take the session over.");
       }
       throw httpError(409, `This session is open in another omp process (pid ${owner}). Close it there to continue here.`, {
         owner: await this.ownerOf(owner, stored.sessionFile),
@@ -1539,16 +1577,17 @@ class Daemon {
   }
 
   /**
-   * A session whose omp runs in a herdr terminal: the phone joins it through
-   * herdr; the omp, and the owner's terminal, stay as they are.
+   * A session whose omp runs in a herdr or Rex terminal: the phone joins it
+   * through that host; the omp, and the owner's terminal, stay as they are.
    * @param {string} id
    * @param {any} stored
+   * @param {Herdr | Rex} host
    * @param {any} terminal
    */
-  async openThroughHerdr(id, stored, terminal) {
+  async openThroughTerminal(id, stored, host, terminal) {
     const pid = terminal.foreground.pid;
-    const rpc = new HerdrSession({
-      herdr: this.herdr,
+    const rpc = new TerminalSession({
+      host,
       address: terminal.address,
       pid,
       sessionId: id,
@@ -1570,17 +1609,16 @@ class Daemon {
       if (typeof stored.title === "string" && stored.title !== "") entry.title = stored.title;
       entry.idleSince = Date.now();
       entry.onBroadcast = (source, payload) => this.attention.observe(source, payload);
-      // The link to the terminal ended. Forget this entry either way, so the list says what herdr says again.
-      // - herdr went away (restarting, gone quiet): the omp may well still run there. The phones reconnect
-      //   once herdr is back, so the reopen finds the terminal; reconnecting before would meet the takeover answer.
+      // The link to the terminal ended. Forget this entry either way, so the list says what the host says again.
+      // - The host went away (restarting, gone quiet): the omp may well still run there. The phones reconnect
+      //   once it is back, so the reopen finds the terminal; reconnecting before would meet the takeover answer.
       // - omp left the terminal or moved to another session: the session is no longer the terminal's. The
       //   phones keep their sockets and see "closed", as with any omp that exited: nothing reopens it unasked.
       entry.onClosed = (closed) => {
         if (this.sessions.get(id) === closed) this.sessions.delete(id);
-        const herdr = this.herdr;
-        if (herdr === undefined || herdr.online) return;
-        herdr.once("online", () => {
-          for (const client of closed.clients) client.close(1012, "herdr is back; reconnect");
+        if (host.online) return;
+        host.once("online", () => {
+          for (const client of closed.clients) client.close(1012, `${host.name} is back; reconnect`);
         });
       };
       // Not saved as this daemon's: the session stays the terminal's, and listed as such.
@@ -2065,8 +2103,8 @@ class Daemon {
   async listen() {
     await new Promise((resolveListen) => this.server.listen(this.options.port, this.options.host, () => resolveListen()));
     if (this.relay !== undefined) await this.startRelay();
-    // In the background: a missing herdr only means sessions open the old way.
-    void this.herdr?.start();
+    // In the background: a missing herdr or Rex only means sessions open the old way.
+    for (const host of this.hosts) void host.start();
     this.startTimers();
   }
 
@@ -2127,7 +2165,7 @@ class Daemon {
     const stuck = outcomes.filter((outcome) => outcome === "running").length;
     if (stuck > 0) console.error(`omp-mobile: ${stuck} omp process(es) ignored SIGINT and SIGTERM and are still running`);
     await this.relay?.close();
-    this.herdr?.close();
+    for (const host of this.hosts) host.close();
     this.wsServer.close();
     this.tunnelServer?.close();
     await new Promise((resolveClose) => this.server.close(() => resolveClose()));

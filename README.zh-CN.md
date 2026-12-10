@@ -63,6 +63,18 @@ OMP 19.4.3 及以上、且那个 omp 里装了 omp-mobile（提供 `/mobile` 的
 
 两个限制：herdr 的按键没有「比较后再写」，如果你在手机校验完、按键还没送达的一瞬间在终端里回答了同一个对话框，手机的按键会落到 omp 接下来显示的界面上。手机发的消息会等你在已 attach 的终端里正在打的草稿（你发出或清空后它单独输入）；用 `hc keys` 送进去的文字不算打字，可能会和它拼在一起。
 
+#### Rex 里的会话
+
+运行在 [Rex](https://www.superlogical.com/rex) 终端里的 omp 也一样：会话列表里标着 Rex（打开后显示所在 Rex 会话的名字），在手机上打开时不接管。消息、停止、发图、换模型和思考强度、发文件、原生工具审批和对话框按键都和 herdr 一样可用。daemon 通过 Rex 服务端自己的 API 读取终端块，并跟随它们的事件：omp 是空闲、运行中还是在等回答，取自 omp 报告给 Rex 的状态，不靠读屏。手机发的消息会粘贴进那个块再按回车，不等草稿：Rex 没有草稿可等，手机控制电脑时也没有人在那个终端里打字。
+
+装了 Rex.app 并且在运行时不用配置。daemon 按下面的顺序找服务端，先找到的为准：
+
+1. `--rex-socket <路径>`：服务端的 Unix socket（Rex.app 的是 `~/Library/Application Support/rex/server.sock`）。
+2. `--rex-bin <路径>`：用这个 rex 命令的 `rex whoami --json --autostart=false` 取 socket。
+3. PATH 里的 `rex`，没有就用 Rex.app 自带的（`/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`），同样问 socket。
+
+daemon 不会启动 Rex。Rex 没装、没运行或控制 API 低于 revision 24（Rex 0.1.0-preview.25）时，它的会话照旧按原来的方式打开；daemon 只记一次日志，之后一分钟内会再找，所以后来才打开的 Rex 不用重启 daemon 也能接上。`omp-mobile --rex off` 关闭；`--rex on` 时 Rex 不在线也不会退回接管。
+
 #### 通过中继（不用 Tailscale）
 
 守护进程也可以通过 [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) 的公共中继 `https://dsh.r2049.cn` 连接，不需要 Tailscale，也不需要账号。在 OMP 里运行 `/mobile relay`（或用 `omp-mobile --relay` 启动守护进程后运行 `omp-mobile relay pair`）。扫描显示的二维码（**其他方式 → 扫码配对**），或把链接粘贴到 **直连地址**；手机会显示电脑的密钥指纹和 8 位验证码，在电脑提示处输入即可。手机与守护进程之间端到端加密（Noise IK，双方密钥固定），中继只转发密文。功能与 Tailscale 下完全一样。`omp-mobile relay status` 列出已配对手机，`omp-mobile relay revoke <id>` 移除其中一部，在手机上移除这台电脑也会解除配对。

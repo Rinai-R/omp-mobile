@@ -200,7 +200,7 @@ export function SessionRow({
           folderOf(session.cwd),
           running ? undefined : locked ? heldDetail(session.owner) : when,
           locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
-          session.via === "herdr" ? t("session.viaHerdr") : undefined,
+          session.via === "herdr" ? t("session.viaHerdr") : session.via === "rex" ? t("session.viaRex") : undefined,
           pinned ? t("session.pinned") : undefined,
         ]
           .filter(Boolean)
@@ -229,7 +229,7 @@ export function SessionRow({
                 folderOf(session.cwd),
                 running ? undefined : when,
                 locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
-                session.via === "herdr" ? t("session.viaHerdr") : undefined,
+                session.via === "herdr" ? t("session.viaHerdr") : session.via === "rex" ? t("session.viaRex") : undefined,
               ]
                 .filter(Boolean)
                 .join(" · ")}

@@ -54,7 +54,8 @@ test("the widget draws the whole code when it fits and never cuts it", () => {
 });
 
 test("/status reports a phone only for requests that are not /mobile's own probe", async () => {
-  const options = { ...parseArgs(["--port", "0", "--registry-file", join(dir, "registry.json"), "--omp-home", dir]) };
+  // Never this computer's own Rex: a test reads no real terminal sessions.
+  const options = { ...parseArgs(["--port", "0", "--registry-file", join(dir, "registry.json"), "--omp-home", dir, "--rex", "off"]) };
   const daemon = new Daemon(options, "t".repeat(24));
   await daemon.listen();
   const { port } = daemon.server.address();

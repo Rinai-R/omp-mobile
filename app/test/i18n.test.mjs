@@ -42,6 +42,7 @@ test("the Chinese catalog is translated, not copied", () => {
   // Product names, technical terms and pure formats read the same in both languages.
   const allowed = new Set([
     "session.viaHerdr",
+    "session.viaRex",
     "settings.about.app",
     "machine.daemon",
     "machines.addSheet.token",

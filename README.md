@@ -64,6 +64,18 @@ With OMP 19.4.3 or later and omp-mobile installed in that omp (the plugin that p
 
 Two limits: herdr has no compare-and-set for keys, so if you answer the same dialog in the terminal in the instant between the phone's check and its keys, those keys land on whatever omp shows next. And a phone message waits for a draft you are typing in an attached terminal (it goes in on its own once you send or clear yours); text put in with `hc keys` does not count as typing and can be joined to it.
 
+#### Sessions in Rex
+
+The same holds for an omp in a [Rex](https://www.superlogical.com/rex) terminal: it is listed with a Rex tag (and, open, its Rex session's name), and opens on the phone without a takeover. Messages, Stop, photos, model and thinking-level changes, files, native tool approvals and dialog keys work as in herdr. The daemon reads the blocks from the Rex server's own API and follows their events: whether omp is idle, working or waiting comes from what omp reports to Rex, not from reading the screen. A phone message is pasted into the block and Enter pressed, without waiting for a draft: Rex has none to wait for, and while the phone drives a terminal nobody types in it there.
+
+Nothing to configure when Rex.app is installed and running. The daemon finds the server like this, first match wins:
+
+1. `--rex-socket <path>`: the server's Unix socket (Rex.app's is `~/Library/Application Support/rex/server.sock`).
+2. `--rex-bin <path>`: that rex CLI's `rex whoami --json --autostart=false` names the socket.
+3. `rex` on PATH, else Rex.app's own CLI (`/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`), asked the same way.
+
+The daemon never starts Rex. Rex not installed, not running, or older than control API revision 24 (Rex 0.1.0-preview.25) only means its sessions open the old way; the daemon logs that once and looks again (within a minute), so a Rex started later is picked up without a restart. `omp-mobile --rex off` turns it off, `--rex on` refuses to fall back to a takeover while Rex is down.
+
 #### Through the relay (no Tailscale)
 
 The daemon can also be reached through the public relay of [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) (`https://dsh.r2049.cn`), with no Tailscale and no account. In OMP run `/mobile relay` (or start the daemon with `omp-mobile --relay` and run `omp-mobile relay pair`). Scan the code it shows (**Other ways → Scan to pair**), or paste its link into **Direct address**; the phone shows the computer's key fingerprint and an 8-digit code, which you type where the computer asks. Traffic is end-to-end encrypted between the phone and the daemon (Noise IK, both keys pinned); the relay only forwards ciphertext. Everything works as over Tailscale. `omp-mobile relay status` lists paired phones, `omp-mobile relay revoke <id>` removes one, and removing the computer on the phone ends the pairing too.

@@ -1303,7 +1303,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
                       : status === "failed"
                       ? t("chat.cannotOpen")
                       : state?.via === "herdr"
-                        ? `${folder} · ${t("chat.viaHerdr", { terminal: state.herdrTerminal ?? "" })}`
+                        ? `${folder} · ${t("chat.viaHerdr", { terminal: state.terminal ?? state.herdrTerminal ?? "" })}`
+                        : state?.via === "rex"
+                          ? `${folder} · ${t("chat.viaRex", { terminal: state.terminal ?? "" })}`
                         : `${folder} · ${model}`}
               </Text>
             </View>

@@ -4,6 +4,14 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Sessions in Rex: an omp running in a Rex terminal block is listed with a Rex tag and opens on the phone without a takeover, as a herdr terminal's does: messages, Stop, photos, model and thinking-level changes, files, native tool approvals and dialog keys. The daemon talks to the Rex server's control API and follows its block events; it finds the server through `rex` on PATH or Rex.app's own CLI, and never starts Rex. Without Rex (or with one older than API revision 24) nothing changes, and a Rex started later is picked up within a minute. `--rex auto|on|off`, `--rex-bin`, `--rex-socket`.
+- The daemon log says once that herdr or Rex is not there, not again at every retry.
+
+### 中文
+
+- Rex 里的会话：运行在 Rex 终端块里的 omp 会在会话列表里标为 Rex，在手机上打开时不接管，和 herdr 终端一样支持消息、停止、发图、换模型和思考强度、发文件、原生工具审批和对话框按键。daemon 通过 Rex 服务端的控制 API 读取终端块并跟随它的事件；它用 PATH 里的 `rex` 或 Rex.app 自带的命令找服务端，不会启动 Rex。没有 Rex（或 Rex 低于 API revision 24）时一切照旧，之后再打开的 Rex 一分钟内会接上。新增 `--rex auto|on|off`、`--rex-bin`、`--rex-socket`。
+- herdr 或 Rex 不在时，daemon 日志只记一次，不再每次重试都记。
+
 ## v0.9.3
 
 - Send any file from the phone, not only photos: `+` → File picks a PDF, a document, a spreadsheet, a zip, code or anything else on the phone. It goes to the computer as soon as it is picked (send waits until it is there), is saved under `~/.omp-mobile/uploads/<session>/` without replacing any file, and the message tells the agent its path, size and type, so the agent reads it with its own tools; nothing is put into the model's context as is. Works in a daemon's session and a herdr terminal's alike, up to 100 MB a file; larger ones are refused on the phone before anything is sent. The chat shows the files you sent as cards with their name and size. Files not sent within an hour, files older than 30 days and a deleted session's files are removed. Needs omp-mobile updated on the computer; an older daemon offers no File item.
