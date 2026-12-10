@@ -954,13 +954,23 @@ test("messages omp appends to the session file reach the phone, and its run stat
     await until(() => events.some((event) => event.type === "message_end"), "message_end");
     assert.equal(events.find((event) => event.type === "message_end").message.content[0].text, "done here");
     await until(() => entry.messages.length === 2, "the message kept for later phones");
-    // A tool's result closes its card on the phone, as a live omp's tool_execution_end does.
+    // A tool call opens its card on the phone and its result closes it, as a live omp's
+    // tool_execution_start and tool_execution_end do: the phone attaches a result only to a card it has.
     appendFileSync(
       sessionFile,
-      `${JSON.stringify({ type: "message", id: "r1", parentId: null, timestamp: new Date(3_000).toISOString(), message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "Tue" }], isError: false, timestamp: 3_000 } })}\n`,
+      `${JSON.stringify({ type: "message", id: "a2", parentId: null, timestamp: new Date(2_500).toISOString(), message: { role: "assistant", content: [{ type: "text", id: "part-1", text: "checking" }, { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "date", i: "Reading the date" } }], timestamp: 2_500 } })}\n`,
+    );
+    const started = await until(() => events.find((event) => event.type === "tool_execution_start"), "tool_execution_start");
+    assert.deepEqual([started.toolCallId, started.toolName, started.args, started.intent], ["call-1", "bash", { command: "date", i: "Reading the date" }, "Reading the date"]);
+    appendFileSync(
+      sessionFile,
+      `${JSON.stringify({ type: "message", id: "r1", parentId: null, timestamp: new Date(3_000).toISOString(), message: { role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "Tue" }], details: { sentFile: { path: "/tmp/x.txt", name: "x.txt", size: 3 } }, isError: false, timestamp: 3_000 } })}\n`,
     );
     const ended = await until(() => events.find((event) => event.type === "tool_execution_end"), "tool_execution_end");
-    assert.deepEqual([ended.toolCallId, ended.toolName, ended.isError, ended.result.content[0].text], ["call-1", "bash", false, "Tue"]);
+    assert.deepEqual([ended.toolCallId, ended.toolName, ended.isError, ended.result.content[0].text, ended.result.details.sentFile.name], ["call-1", "bash", false, "Tue", "x.txt"]);
+    assert.ok(events.indexOf(started) < events.indexOf(ended), "the card opens before its result arrives");
+    // Only the tool call opens a card, not the message's other parts.
+    assert.deepEqual(events.filter((event) => event.type === "tool_execution_start").map((event) => event.toolCallId), ["call-1"]);
     fake.set((world) => {
       world.terminals[0].status = { app: "omp", state: "idle" };
       world.terminals[0].status_ms = 500;

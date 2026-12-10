@@ -6,11 +6,13 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 - Sessions in Rex: an omp running in a Rex terminal block is listed with a Rex tag and opens on the phone without a takeover, as a herdr terminal's does: messages, Stop, photos, model and thinking-level changes, files, native tool approvals and dialog keys. The daemon talks to the Rex server's control API and follows its block events; it finds the server through `rex` on PATH or Rex.app's own CLI, and never starts Rex. Without Rex (or with one older than API revision 24) nothing changes, and a Rex started later is picked up within a minute. `--rex auto|on|off`, `--rex-bin`, `--rex-socket`.
 - The daemon log says once that herdr or Rex is not there, not again at every retry.
+- herdr and Rex sessions show tool cards as the turn runs, not only after the chat is reopened: a file the agent sends with `send_to_phone` appears as its card right away, and so does a command it runs.
 
 ### 中文
 
 - Rex 里的会话：运行在 Rex 终端块里的 omp 会在会话列表里标为 Rex，在手机上打开时不接管，和 herdr 终端一样支持消息、停止、发图、换模型和思考强度、发文件、原生工具审批和对话框按键。daemon 通过 Rex 服务端的控制 API 读取终端块并跟随它的事件；它用 PATH 里的 `rex` 或 Rex.app 自带的命令找服务端，不会启动 Rex。没有 Rex（或 Rex 低于 API revision 24）时一切照旧，之后再打开的 Rex 一分钟内会接上。新增 `--rex auto|on|off`、`--rex-bin`、`--rex-socket`。
 - herdr 或 Rex 不在时，daemon 日志只记一次，不再每次重试都记。
+- herdr 和 Rex 会话里，工具卡在回合进行中就会显示，不用重新进会话：agent 用 `send_to_phone` 发的文件立刻出现文件卡，它运行的命令也一样。
 
 ## v0.9.3
 
