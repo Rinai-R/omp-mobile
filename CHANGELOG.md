@@ -4,6 +4,8 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.4
+
 - Sessions in Rex: an omp running in a Rex terminal block is listed with a Rex tag and opens on the phone without a takeover, as a herdr terminal's does: messages, Stop, photos, model and thinking-level changes, files, native tool approvals and dialog keys. The daemon talks to the Rex server's control API and follows its block events; it finds the server through `rex` on PATH or Rex.app's own CLI, and never starts Rex. Without Rex (or with one older than API revision 24) nothing changes, and a Rex started later is picked up within a minute. `--rex auto|on|off`, `--rex-bin`, `--rex-socket`.
 - The daemon log says once that herdr or Rex is not there, not again at every retry.
 - herdr and Rex sessions show tool cards as the turn runs, not only after the chat is reopened: a file the agent sends with `send_to_phone` appears as its card right away, and so does a command it runs.
