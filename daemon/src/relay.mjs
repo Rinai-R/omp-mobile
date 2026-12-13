@@ -33,9 +33,9 @@ import {
 
 /** Marks a request that came through the relay tunnel (set by the tunnel, never by the phone). */
 export const RELAY_HEADER = "x-omp-mobile-relay";
-/** Characters per text part and bytes per base64 part (a multiple of 3): well under the 4 MiB secure message cap. */
-const TEXT_CHUNK_CHARS = 1024 * 1024;
-const BINARY_PART_BYTES = 3 * 256 * 1024;
+/** Yield to other handles between parts. A typical part fits in one 48 KiB secure fragment. */
+const TEXT_CHUNK_CHARS = 16 * 1024;
+const BINARY_PART_BYTES = 3 * 8192;
 /** A binary answer is at most this large: the phone holds it whole until it ends. */
 const MAX_BINARY_BODY = 32 * 1024 * 1024;
 const MAX_HANDLES = 64;
@@ -62,6 +62,18 @@ function tunnelPath(value) {
   return url;
 }
 
+/** Keep complete code points in each part, including at a surrogate pair boundary. */
+function* textParts(text, websocket) {
+  let start = 0;
+  do {
+    let end = Math.min(start + TEXT_CHUNK_CHARS, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+    const part = text.slice(start, end);
+    yield websocket ? { text: part, more: end < text.length } : { text: part };
+    start = end;
+  } while (start < text.length);
+}
+
 /**
  * One phone connection's tunnel to the daemon at 127.0.0.1:`port`.
  * @param {{port: number, token: string}} target
@@ -71,10 +83,35 @@ export function createTunnelRouter(target, send) {
   /** @type {Map<string, {close(): void, socket?: WebSocket}>} */
   const handles = new Map();
   let out = Promise.resolve();
-  /** Events go out in order; a failed send (the phone left) ends the handle. */
-  const emit = (data) => {
-    out = out.then(() => send(createEvent("omp.data", data))).catch(() => handles.get(data.id)?.close());
-    return out;
+  // Only one part per handle may wait on the shared link. Otherwise a snapshot
+  // queues megabytes ahead of /hello and keeps sending after the chat closes.
+  const register = (id, stop, socket) => {
+    const handle = { socket, close };
+    handles.set(id, handle);
+    const active = () => handles.get(id) === handle;
+    function close() {
+      if (!active()) return;
+      handles.delete(id);
+      stop();
+    }
+    let tail = Promise.resolve();
+    // ws may deliver several frames from a single read even after pause().
+    const enqueue = (parts, resume) => {
+      const pending = tail.then(async () => {
+        for (const part of parts) {
+          if (!active()) return;
+          out = out.then(async () => {
+            if (!active()) return;
+            await send(createEvent("omp.data", { id, ...part }));
+            if (part.done && active()) handles.delete(id);
+          }).catch(close);
+          await out;
+        }
+        if (tail === pending && active()) resume?.();
+      });
+      tail = pending;
+    };
+    return { enqueue, close };
   };
   const claim = (id) => {
     if (typeof id !== "string" || !ID.test(id)) throw new TunnelError("INVALID_MESSAGE", "Invalid handle id.");
@@ -112,13 +149,9 @@ export function createTunnelRouter(target, send) {
         let pending = [];
         let pendingBytes = 0;
         let total = 0;
-        /** Send `parts`, holding the response until they are out. */
         const forward = (parts) => {
-          if (parts.length === 0) return;
           response.pause();
-          let sent = Promise.resolve();
-          for (const part of parts) sent = emit({ id, ...part });
-          void sent.then(() => response.resume());
+          enqueue(parts, () => response.resume());
         };
         response.on("data", (chunk) => {
           if (text === undefined) {
@@ -141,28 +174,26 @@ export function createTunnelRouter(target, send) {
           }
           const part = text.write(chunk);
           if (part === "") return;
-          const parts = [];
-          for (let at = 0; at < part.length; at += TEXT_CHUNK_CHARS) parts.push({ text: part.slice(at, at + TEXT_CHUNK_CHARS) });
-          forward(parts);
+          forward(textParts(part, false));
         });
         response.on("end", () => {
           ended = true;
-          handles.delete(id);
+          const parts = [];
           const rest = text?.end() ?? "";
-          if (rest !== "") void emit({ id, text: rest });
-          if (pendingBytes > 0) void emit({ id, data: Buffer.concat(pending, pendingBytes).toString("base64") });
-          void emit({ id, done: true });
+          if (rest !== "") parts.push({ text: rest });
+          if (pendingBytes > 0) parts.push({ data: Buffer.concat(pending, pendingBytes).toString("base64") });
+          parts.push({ done: true });
+          enqueue(parts);
         });
         response.on("close", () => {
-          if (ended || !handles.has(id)) return;
-          handles.delete(id);
-          void emit({ id, done: true, error: "closed" });
+          if (!ended) enqueue([{ done: true, error: "closed" }]);
         });
       });
-      handles.set(id, { close: () => { handles.delete(id); request.destroy(); } });
+      const { enqueue, close } = register(id, () => request.destroy());
       request.on("error", () => {
-        handles.delete(id);
-        if (!settled) rejectOpen(new TunnelError("HARNESS_UNAVAILABLE", "The daemon did not answer."));
+        if (settled) return; // The response's close event ends an interrupted body.
+        close();
+        rejectOpen(new TunnelError("HARNESS_UNAVAILABLE", "The daemon did not answer."));
       });
       request.end(body);
     });
@@ -180,7 +211,7 @@ export function createTunnelRouter(target, send) {
         maxPayload: 256 * 1024 * 1024,
       });
       let opened = false;
-      handles.set(id, { socket, close: () => { handles.delete(id); socket.terminate(); } });
+      const { enqueue, close } = register(id, () => socket.terminate(), socket);
       socket.on("open", () => {
         opened = true;
         resolveOpen({});
@@ -189,17 +220,13 @@ export function createTunnelRouter(target, send) {
         if (binary) return;
         const text = data.toString("utf8");
         socket.pause();
-        let sent = Promise.resolve();
-        const parts = Math.max(1, Math.ceil(text.length / TEXT_CHUNK_CHARS));
-        for (let index = 0; index < parts; index += 1) {
-          sent = emit({ id, text: text.slice(index * TEXT_CHUNK_CHARS, (index + 1) * TEXT_CHUNK_CHARS), more: index < parts - 1 });
-        }
-        void sent.then(() => socket.resume());
+        enqueue(textParts(text, true), () => socket.resume());
       });
       socket.on("close", (code) => {
-        const known = handles.delete(id);
-        if (!opened) rejectOpen(new TunnelError("HARNESS_UNAVAILABLE", `The daemon refused the socket (${code}).`));
-        else if (known) void emit({ id, done: true, code });
+        if (!opened) {
+          close();
+          rejectOpen(new TunnelError("HARNESS_UNAVAILABLE", `The daemon refused the socket (${code}).`));
+        } else enqueue([{ done: true, code }]);
       });
       socket.on("error", () => undefined);
     });

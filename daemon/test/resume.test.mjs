@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import WebSocket from "ws";
 import * as server from "../src/server.mjs";
+import { createTunnelRouter } from "../src/relay.mjs";
 
 const { Daemon, ensureWorkingDirectory } = server;
 
@@ -139,6 +140,34 @@ test("a session that cannot open says why on the open socket and closes", async 
     const code = await new Promise((resolve) => socket.on("close", (closed) => resolve(closed)));
     assert.equal(code, 4000);
   } finally {
+    await daemon.close();
+  }
+});
+
+test("a paused loopback tunnel survives missed protocol pongs and forwards heartbeats after drain", async () => {
+  const daemon = daemonWith(tmpdir(), { relay: "http://127.0.0.1:9", relayDir: mkdtempSync(join(tmpdir(), "omp-relay-")) });
+  await daemon.listen();
+  const snapshot = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  const router = createTunnelRouter({ port: daemon.tunnelServer.address().port, token: "resume-token-0123456789" }, async ({ payload: { data } }) => {
+    if (data.done) next.resolve("closed");
+    else if (JSON.parse(data.text).type === "snapshot") {
+      snapshot.resolve();
+      await release.promise;
+    } else next.resolve(JSON.parse(data.text).type);
+  });
+  try {
+    await router.handle({ type: "rpc.request", id: "r", payload: { method: "omp.ws.open", params: { id: "chat", path: "/sessions/s1/ws" } } });
+    await snapshot.promise;
+    daemon.pingClients();
+    daemon.pingClients();
+    assert.equal([...daemon.wsServer.clients][0].readyState, WebSocket.OPEN);
+    release.resolve();
+    assert.equal(await next.promise, "ping");
+  } finally {
+    release.resolve();
+    router.closePeerStreams();
     await daemon.close();
   }
 });

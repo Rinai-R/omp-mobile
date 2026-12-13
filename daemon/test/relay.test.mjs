@@ -128,6 +128,33 @@ test("a WebSocket carries the token in its query, splits large messages and echo
   router.closePeerStreams();
 });
 
+test("a probe completes during a snapshot and cancelling it discards the remaining parts", async (t) => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const probed = Promise.withResolvers();
+  const events = [];
+  const router = createTunnelRouter({ port, token: TOKEN }, async ({ payload: { data } }) => {
+    events.push(data);
+    if (events.length === 1) {
+      started.resolve();
+      await release.promise;
+    }
+    if (data.id === "probe" && data.done) probed.resolve();
+  });
+  t.after(() => router.closePeerStreams());
+  const call = (method, id, path) => router.handle({ type: "rpc.request", id, payload: { method, params: { id, path } } });
+  await call("omp.ws.open", "chat", "/sessions/abc/ws");
+  await started.promise;
+  await call("omp.http.open", "probe", "/hello");
+  release.resolve();
+  await probed.promise;
+  const before = events.filter((event) => event.id === "chat");
+  assert.ok(before.every((part) => part.more), "the probe waited for the entire snapshot");
+  await call("omp.close", "chat");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events.filter((event) => event.id === "chat"), before);
+});
+
 test("start never waits for a password: stored tokens connect and none means unpaired", async () => {
   const dir = mkdtempSync(join(tmpdir(), "omp-relay-start-"));
   const host = new RelayHost({
