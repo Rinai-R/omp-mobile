@@ -354,16 +354,18 @@ export class SessionSocket {
   }
 
   /**
-   * Treat a link that sends nothing for a minute as gone: the daemon beats
-   * every 20 s (`heartbeat` feature), so silence means the socket died under a
-   * NAT or a doze, not that the session is quiet. The close handler reconnects.
+   * Reconnect after a minute of silence. A large relay snapshot can take
+   * longer than that and hold subsequent heartbeats until its last part.
    */
   watchSilence(): void {
     if (this.watchdog !== undefined) return;
     this.watchdog = setInterval(() => {
       if (this.closed || this.failed) return;
-      if (this.socket?.readyState === WebSocket.OPEN && this.lastFrame > 0 && Date.now() - this.lastFrame > SILENCE_MS) {
-        this.socket.close();
+      const socket = this.socket;
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      const lastActivity = Math.max(this.lastFrame, socket.lastPartAt ?? 0);
+      if (lastActivity > 0 && Date.now() - lastActivity > SILENCE_MS) {
+        socket.close();
       }
     }, 10_000);
   }

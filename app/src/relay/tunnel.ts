@@ -137,6 +137,7 @@ export async function relayStream(
  */
 export class RelaySocket {
   readyState: number = WebSocket.CONNECTING;
+  lastPartAt = 0;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onclose: (() => void) | null = null;
@@ -182,6 +183,7 @@ export class RelaySocket {
   private receive(data: TunnelData): void {
     if (data.text !== undefined) {
       this.parts += data.text;
+      if (data.more && data.text.length > 0) this.lastPartAt = Date.now();
       if (data.more !== true) {
         const message = this.parts;
         this.parts = "";

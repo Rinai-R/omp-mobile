@@ -30,6 +30,8 @@ export interface MachineInit {
 /** The members of `WebSocket` the session socket uses. */
 export interface MachineSocket {
   readonly readyState: number;
+  /** Relay progress while a message is still being reassembled. */
+  readonly lastPartAt?: number;
   onopen: (() => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onclose: (() => void) | null;
