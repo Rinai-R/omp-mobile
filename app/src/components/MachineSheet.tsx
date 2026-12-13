@@ -75,8 +75,8 @@ export function MachineSheet({ machine, probe, onOpen, onRemove, onRename, onClo
     body = (
       <>
         <View style={styles.group}>
-          <View style={styles.row} accessible accessibilityLabel={t("machine.linkA11y", { via: linkName(machine), link: linkText(probe) })}>
-            <Text style={styles.via}>{linkName(machine)}</Text>
+          <View style={styles.row} accessible accessibilityLabel={t("machine.linkA11y", { via: linkName(machine, probe), link: linkText(probe) })}>
+            <Text style={styles.via}>{linkName(machine, probe)}</Text>
             <StateDot dot={dotOf(probe)} used={used} />
             <Text style={used ? styles.linkUsed : styles.linkState} numberOfLines={1}>
               {linkText(probe)}

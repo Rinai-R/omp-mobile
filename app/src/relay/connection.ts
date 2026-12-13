@@ -12,14 +12,26 @@
 import { RemoteClientCore } from "@dsh-remote/client-core";
 import { NoiseIkSession, createNoisePrologue } from "@dsh-remote/crypto";
 import { SecureMessageCodec } from "@dsh-remote/protocol";
-import { AdaptiveTransport, type RemoteTransport, type SecureHandshakeTransport } from "@dsh-remote/webrtc";
+import { AdaptiveTransport, type RemoteTransport, type RtcPeerConnection, type RtcPeerConnectionFactory, type SecureHandshakeTransport } from "@dsh-remote/webrtc";
+import type * as NativeRTC from "react-native-webrtc";
 import { z } from "zod";
 import type { PhoneIdentity } from "./pairing";
 import type { RemoteHost, RemoteServerApi } from "./server";
 
 const HANDSHAKE_MS = 10_000;
+const CONNECT_MS = 15_000;
 /** Tunnel calls answer once the daemon's response starts; silence past this is a dead channel. */
 const RPC_TIMEOUT_MS = 35_000;
+
+// Load only for a negotiated direct attempt. A build without the native module
+// can still use the relay. Never register media devices or replace JS globals.
+const rtcFactory: RtcPeerConnectionFactory = {
+  create({ iceServers, iceTransportPolicy }) {
+    const { RTCPeerConnection } = require("react-native-webrtc") as typeof NativeRTC;
+    // The native event setters take DOM events but support the narrower RTC adapter callbacks.
+    return new RTCPeerConnection({ iceServers, iceTransportPolicy }) as unknown as RtcPeerConnection;
+  },
+};
 
 /** Noise IK over the Host carrier: initiator with this phone's key, responder pinned to the Host's. */
 class SecureTransport implements RemoteTransport {
@@ -135,10 +147,12 @@ function handshake(inner: SecureHandshakeTransport, noise: NoiseIkSession): Prom
       settled = true;
       clearTimeout(timer);
       unsubscribe();
+      unsubscribeClose?.();
       if (error === undefined) resolve();
       else reject(error);
     };
     const timer = setTimeout(() => finish(new Error("The computer did not complete the encrypted handshake.")), HANDSHAKE_MS);
+    const unsubscribeClose = inner.onClose?.(() => finish(new Error("The connection closed during the encrypted handshake.")));
     const unsubscribe = inner.onHandshake((step, data) => {
       try {
         if (step !== 2) throw new Error("The encrypted handshake arrived out of order.");
@@ -185,28 +199,47 @@ export class RelayConnection {
     });
   }
 
-  /**
-   * Connect through the server's relay (the phone has no WebRTC module) and
-   * prove the computer's pinned key.
-   */
-  static async open(api: RemoteServerApi, phone: PhoneIdentity, host: RemoteHost, onClose?: () => void): Promise<RelayConnection> {
+  /** Authenticate the same pinned key over direct and relayed connections. */
+  static async open(api: RemoteServerApi, phone: PhoneIdentity, host: RemoteHost, onClose: () => void, signal?: AbortSignal): Promise<RelayConnection> {
     // String-built: React Native's URL has no setters.
     const url = `${api.serverUrl.replace(/^http/i, "ws")}/ws/v1/connect`;
+    const accessToken = await api.accessToken();
+    if (signal?.aborted) throw signal.reason ?? new Error("Aborted.");
     const transport = new AdaptiveTransport(url, {
       role: "client",
       deviceId: phone.deviceId,
-      accessToken: await api.accessToken(),
+      accessToken,
       refreshAccessToken: async () => (await api.refresh()).accessToken,
       targetDeviceId: host.deviceId,
-      forceRelay: true,
-      preferredTransports: ["relay"],
-      negotiateTimeoutMs: 6_000,
+      preferredTransports: ["lan", "p2p", "relay"],
+      rtcFactory,
+      fetchIceServers: (id, signal) => api.iceServers(id, signal),
+      iceServersTimeoutMs: 1_000,
+      negotiateTimeoutMs: 2_500,
+      handshakeTimeoutMs: 8_000,
     });
     const core = new RemoteClientCore(new SecureTransport(transport, phone, host), RPC_TIMEOUT_MS);
     const connection = new RelayConnection(host, core);
-    if (onClose !== undefined) core.onClose(onClose);
-    await core.connect();
-    return connection;
+    core.onClose(onClose);
+    // Closing the carrier interrupts control, ICE, relay attach and Noise, even
+    // after the control socket has stopped listening for an abort.
+    const cancel = () => { void transport.close(); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, CONNECT_MS);
+    try {
+      await core.connect();
+      return connection;
+    } catch (error) {
+      await core.close();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  get mode() {
+    return this.core.getStats().mode;
   }
 
   /** A fresh handle id with its data listener; `release` removes the listener. */

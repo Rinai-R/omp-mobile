@@ -3,17 +3,12 @@
  * `fetch` and `WebSocket` are for a tailnet machine. The daemon side is
  * `daemon/src/relay.mjs`.
  */
-import type { RelayTransport } from "../link";
+import type { MachineResponse, RelayTransport } from "../link";
 import type { RelayLink } from "../types";
 import type { TunnelData } from "./connection";
 import { onRelayClose, relayConnection } from "./hosts";
 
-/** The part of `Response` the app reads. */
-export interface TunnelResponse {
-  status: number;
-  ok: boolean;
-  text(): Promise<string>;
-  json(): Promise<unknown>;
+export interface TunnelResponse extends MachineResponse {
   /** A binary body as base64 (images from `/blobs`). */
   base64: string;
   contentType: string;
@@ -28,9 +23,26 @@ export interface TunnelInit {
   onProgress?: (received: number, total: number | undefined) => void;
 }
 
+/** A caller can give up while another screen still needs the shared connection. */
+async function waitForConnection(link: RelayLink, signal?: AbortSignal) {
+  if (signal === undefined) return relayConnection(link);
+  if (signal.aborted) throw signal.reason ?? new Error("Aborted.");
+  let abort!: () => void;
+  const canceled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason ?? new Error("Aborted."));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([relayConnection(link), canceled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** One HTTP request to the daemon behind `link`, read whole. */
 export async function relayFetch(link: RelayLink, path: string, init: TunnelInit = {}): Promise<TunnelResponse> {
-  const connection = await relayConnection(link);
+  const connection = await waitForConnection(link, init.signal);
+  if (init.signal?.aborted) throw init.signal.reason ?? new Error("Aborted.");
   const text: string[] = [];
   const binary: string[] = [];
   let received = 0;
@@ -62,19 +74,22 @@ export async function relayFetch(link: RelayLink, path: string, init: TunnelInit
   };
   init.signal?.addEventListener("abort", abort, { once: true });
   try {
-    const head = await connection.call<{ status: number; headers: { "content-type"?: string; "content-length"?: string } }>("omp.http.open", {
+    const opening = connection.call<{ status: number; headers: { "content-type"?: string; "content-length"?: string } }>("omp.http.open", {
       id: handle.id,
       method: init.method ?? "GET",
       path,
       headers: init.headers ?? {},
       ...(init.body === undefined ? {} : { body: init.body }),
+    }).then((head) => {
+      const length = Number(head.headers["content-length"]);
+      if (Number.isFinite(length) && length > 0) total = length;
+      return head;
     });
-    const length = Number(head.headers["content-length"]);
-    if (head.headers["content-length"] !== undefined && Number.isFinite(length) && length > 0) total = length;
-    await finished;
+    const [head] = await Promise.all([opening, finished]);
     const body = text.join("");
     return {
       status: head.status,
+      transportMode: connection.mode,
       ok: head.status >= 200 && head.status < 300,
       text: async () => body,
       json: async () => JSON.parse(body) as unknown,
@@ -98,7 +113,10 @@ export async function relayStream(
   handlers: { onOpen(): void; onText(part: string): void },
   stopped: AbortSignal,
 ): Promise<void> {
-  const connection = await relayConnection(link);
+  const connection = await waitForConnection(link, stopped).catch((error) => {
+    if (!stopped.aborted) throw error;
+  });
+  if (!connection || stopped.aborted) return;
   // Not Promise.withResolvers: React Native's Promise polyfill lacks it.
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
@@ -120,10 +138,11 @@ export async function relayStream(
   };
   stopped.addEventListener("abort", stop, { once: true });
   try {
-    const head = await connection.call<{ status: number }>("omp.http.open", { id: handle.id, method: "GET", path, headers: { accept: "text/event-stream" } });
-    if (head.status !== 200) throw new Error(`HTTP ${head.status}`);
-    handlers.onOpen();
-    await finished;
+    const opening = connection.call<{ status: number }>("omp.http.open", { id: handle.id, method: "GET", path, headers: { accept: "text/event-stream" } }).then((head) => {
+      if (head.status !== 200) throw new Error(`HTTP ${head.status}`);
+      if (!stopped.aborted) handlers.onOpen();
+    });
+    await Promise.all([opening, finished]);
   } finally {
     stopped.removeEventListener("abort", stop);
     unsubscribe();

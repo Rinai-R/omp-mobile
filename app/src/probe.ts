@@ -17,6 +17,7 @@ export type Reason = "timeout" | "unauthorized" | "not-omp" | "network";
 export type Probe =
   | {
       state: "online";
+      mode?: MachineResponse["transportMode"];
       /** Round trip of `GET /hello`. */
       latencyMs: number;
       sessionCount: number;
@@ -143,6 +144,7 @@ export async function probeMachine(
 
     return {
       state: "online",
+      ...(helloResponse.transportMode !== undefined ? { mode: helloResponse.transportMode } : {}),
       latencyMs,
       sessionCount: sessions.length,
       running: sessions.filter((session) => session?.status === "streaming").length,
@@ -207,7 +209,7 @@ export function summaryOf(
   machine?: Pick<Machine, "url" | "relay">,
 ): { dot: Dot; text: string } {
   if (probe === undefined) return { dot: "checking", text: t("probe.checking") };
-  if (probe.state === "online") return { dot: "online", text: `${linkName(machine)} · ${sessionsText(probe)}` };
+  if (probe.state === "online") return { dot: "online", text: `${linkName(machine, probe)} · ${sessionsText(probe)}` };
   if (probe.state === "relay-online") return { dot: "online", text: t("probe.relayOnline") };
   const reason = reasonText(probe.reason);
   return {
@@ -221,7 +223,11 @@ export function summaryOf(
  * tailnet address, else "LAN" (an emulator's 10.0.2.2, a home network's 192.168.x).
  * Unknown (no address): Tailscale, the one link the app is meant for.
  */
-export function linkName(machine: Pick<Machine, "url" | "relay"> | undefined): string {
+export function linkName(machine: Pick<Machine, "url" | "relay"> | undefined, probe?: Probe): string {
+  if (probe?.state === "online") {
+    if (probe.mode === "LAN") return t("link.lan");
+    if (probe.mode === "P2P" || probe.mode === "TURN") return probe.mode;
+  }
   if (machine?.relay !== undefined) return t("link.relay");
   if (machine === undefined || isTailnetHost(hostOf(machine.url).toLowerCase())) return "Tailscale";
   return t("link.lan");

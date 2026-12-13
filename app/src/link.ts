@@ -7,11 +7,14 @@
  * imported, so this file (and what node:test loads through it) needs nothing
  * of React Native.
  */
+import type { TransportStats } from "@dsh-remote/protocol";
 import type { Machine, RelayLink } from "./types";
 
 /** The part of `Response` the app reads. */
 export interface MachineResponse {
   status: number;
+  /** Actual data path for a paired computer, sampled when the answer arrives. */
+  transportMode?: TransportStats["mode"];
   ok: boolean;
   text(): Promise<string>;
   json(): Promise<unknown>;

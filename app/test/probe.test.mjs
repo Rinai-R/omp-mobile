@@ -124,8 +124,13 @@ describe("summaryOf", () => {
     assert.deepEqual(summaryOf(online, NOW, NOW), { dot: "online", text: "Tailscale · 2 sessions" });
     assert.equal(summaryOf({ ...online, sessionCount: 1 }, undefined, NOW).text, "Tailscale · 1 session");
     assert.equal(summaryOf({ ...online, sessionCount: 0 }, undefined, NOW).text, "Tailscale · no sessions");
-    // A computer paired through a relay says so, whatever its URL looks like.
-    assert.equal(summaryOf(online, NOW, NOW, { url: "https://relay.example#host", relay: { serverUrl: "https://relay.example", hostDeviceId: "host" } }).text, "Relay · 2 sessions");
+  });
+
+  it("uses the negotiated path for a paired computer after each probe", () => {
+    const machine = { url: "https://relay.example#host", relay: { serverUrl: "https://relay.example", hostDeviceId: "host" } };
+    for (const mode of ["LAN", "P2P", "Relay"]) {
+      assert.equal(summaryOf({ ...online, mode }, NOW, NOW, machine).text.split(" · ")[0], mode);
+    }
   });
 
   it("prefers running sessions over the count", () => {
