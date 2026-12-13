@@ -114,7 +114,7 @@ async function apiFor(serverUrl: string): Promise<{ api: RemoteServerApi; phone:
     api = new RemoteServerApi(serverUrl, credentials.phone.deviceId, credentials.tokens, (tokens) =>
       update((current) => {
         const entry = current[serverUrl];
-        if (entry !== undefined) entry.tokens = tokens;
+        if (entry === credentials) entry.tokens = tokens;
       }),
     );
     apis.set(serverUrl, api);
@@ -140,15 +140,19 @@ export async function relayHost(link: RelayLink): Promise<RemoteHostListing | un
   return (await listing).find((host) => host.deviceId === link.hostDeviceId);
 }
 
-const connections = new Map<string, Promise<RelayConnection>>();
-const closeListeners = new Map<string, Set<() => void>>();
+interface SharedConnection {
+  opening: Promise<RelayConnection>;
+  lookup: AbortController;
+  listeners: Set<() => void>;
+}
+
+const connections = new Map<string, SharedConnection>();
 
 function keyOf(link: RelayLink): string {
   return `${link.serverUrl}#${link.hostDeviceId}`;
 }
 
 let selectedAccountHost: string | undefined;
-let accountSelectionVersion = 0;
 let closingAccountHost = Promise.resolve();
 
 /** Deselect synchronously so old streams and retry timers cannot open the old host again. */
@@ -157,13 +161,13 @@ export function selectAccountRelay(link: RelayLink | undefined): void {
   const previous = selectedAccountHost;
   if (previous === next) return;
   selectedAccountHost = next;
-  accountSelectionVersion += 1;
   if (previous === undefined) return;
-  const opening = connections.get(previous);
-  if (opening === undefined) return;
+  const previousConnection = connections.get(previous);
+  if (previousConnection === undefined) return;
   connections.delete(previous);
+  previousConnection.lookup.abort();
   closingAccountHost = closingAccountHost.then(async () => {
-    const connection = await opening.catch(() => undefined);
+    const connection = await previousConnection.opening.catch(() => undefined);
     await connection?.close();
   }).catch(() => undefined);
 }
@@ -177,37 +181,40 @@ export function relayConnection(link: RelayLink): Promise<RelayConnection> {
   const accountRelay = link.account !== undefined;
   if (accountRelay && selectedAccountHost !== key) return Promise.reject(new Error(t("relay.selectComputer")));
   const existing = connections.get(key);
-  if (existing !== undefined) return existing;
-  const selectionVersion = accountSelectionVersion;
+  if (existing !== undefined) return existing.opening;
+  const lookup = new AbortController();
+  // A late close belongs to these sockets, even if the same computer has already reopened.
+  const listeners = new Set<() => void>();
   const opening = (async () => {
     if (accountRelay) await closingAccountHost;
     const { api, phone } = await apiFor(link.serverUrl);
-    const host = await api.host(link.hostDeviceId);
-    if (accountRelay && (accountSelectionVersion !== selectionVersion)) {
-      throw new Error(t("relay.selectComputer"));
-    }
-    return RelayConnection.open(api, phone, host, () => {
-      if (connections.get(key) === opening) connections.delete(key);
-      for (const listener of closeListeners.get(key) ?? []) listener();
+    const host = await api.host(link.hostDeviceId, lookup.signal);
+    if (lookup.signal.aborted) throw new Error(t("relay.selectComputer"));
+    const connection = await RelayConnection.open(api, phone, host, () => {
+      if (connections.get(key)?.opening === opening) connections.delete(key);
+      for (const listener of listeners) listener();
+      listeners.clear();
     });
+    // Selection or pairing can change during the encrypted handshake too.
+    if (lookup.signal.aborted) {
+      await connection.close();
+      throw new Error(t(accountRelay ? "relay.selectComputer" : "relay.notPaired"));
+    }
+    return connection;
   })();
-  connections.set(key, opening);
+  connections.set(key, { opening, lookup, listeners });
   opening.catch(() => {
-    if (connections.get(key) === opening) connections.delete(key);
+    if (connections.get(key)?.opening === opening) connections.delete(key);
   });
   return opening;
 }
 
 /** Called when the computer's shared connection closes; returns the unsubscribe. */
 export function onRelayClose(link: RelayLink, listener: () => void): () => void {
-  const key = keyOf(link);
-  let set = closeListeners.get(key);
-  if (set === undefined) {
-    set = new Set();
-    closeListeners.set(key, set);
-  }
-  set.add(listener);
-  return () => set.delete(listener);
+  const listeners = connections.get(keyOf(link))?.listeners;
+  if (listeners === undefined) listener();
+  else listeners.add(listener);
+  return () => listeners?.delete(listener);
 }
 
 /**
@@ -222,7 +229,8 @@ export async function forgetRelay(link: RelayLink, remaining: readonly Machine[]
   } else {
     const existing = connections.get(key);
     connections.delete(key);
-    void existing?.then((connection) => connection.close()).catch(() => undefined);
+    existing?.lookup.abort();
+    void existing?.opening.then((connection) => connection.close()).catch(() => undefined);
   }
   const { api } = await apiFor(link.serverUrl);
   await api.revoke(link.hostDeviceId).catch(() => undefined);

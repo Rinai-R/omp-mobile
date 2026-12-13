@@ -2,8 +2,8 @@
  * The daemon as a DSH Remote Host: it registers with a relay server (by
  * default the public https://dsh.r2049.cn of ds-harness-remote) through
  * account-less device pairing, and serves its own HTTP + WebSocket API to
- * paired phones through that relay, end-to-end encrypted (Noise IK, pinned
- * keys). The relay only forwards ciphertext; nothing of DSH runs here.
+ * paired phones over WebRTC or relay. Both paths use end-to-end encryption
+ * (Noise IK, pinned keys). The relay only forwards ciphertext for tunnel data.
  *
  * Over the encrypted channel the phone speaks a small tunnel (`createTunnelRouter`):
  *   rpc `omp.http.open` {id, method, path, headers?, body? (text)} -> {status, headers: {content-type, content-length?}}
@@ -30,6 +30,7 @@ import {
   createRpcError,
   createRpcResponse,
 } from "../vendor/dsh-remote-host.mjs";
+import { loadRtcFactoryProvider } from "./rtc.mjs";
 
 /** Marks a request that came through the relay tunnel (set by the tunnel, never by the phone). */
 export const RELAY_HEADER = "x-omp-mobile-relay";
@@ -347,14 +348,16 @@ export class RelayHost {
       this.connection.reconnect();
       return;
     }
+    const rtcFactoryProvider = loadRtcFactoryProvider(this.logger);
     const config = {
       serverUrl: this.serverUrl,
-      // No WebRTC on the computer: phone traffic always goes through the relay, still end-to-end encrypted.
-      forceRelay: true,
+      forceRelay: rtcFactoryProvider === undefined,
       rotatePinnedPeerKey: false,
       reconnect: { enabled: true, initialDelayMs: 2_000, maxDelayMs: 30_000, jitter: 0.2 },
     };
-    this.connection = new HostServerConnection(config, this.identity, this.identities, this.api, this.connections, this.logger);
+    this.connection = new HostServerConnection(
+      config, this.identity, this.identities, this.api, this.connections, this.logger, undefined, rtcFactoryProvider,
+    );
     this.connection.start();
   }
 
@@ -443,12 +446,17 @@ export class RelayHost {
     const stored = this.api === undefined || this.identity === undefined
       ? undefined
       : await this.api.store.load(this.api.baseUrl, this.identity.deviceId).catch(() => undefined);
+    const connected = this.connections?.connectionCount() ?? 0;
+    // connectionMode() describes the first authenticated channel only.
+    const mode = this.connections?.connectionMode() ?? "Disconnected";
+    const mixed = connected > 1 && this.connections.connectedPeers().some((peer) => (peer.mode ?? "Relay") !== mode);
     return {
       server: this.serverUrl,
       deviceId: this.identity?.deviceId ?? null,
       paired: stored !== undefined,
       online: this.connection?.isOnline() ?? false,
-      connected: this.connections?.connectionCount() ?? 0,
+      connected,
+      mode: mixed ? "Mixed" : mode,
       // Only an account login is something `relay logout` can end; anonymous pairing is not.
       account: accountOf(stored),
     };

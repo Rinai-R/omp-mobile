@@ -50,6 +50,9 @@
     "qrcode-generator": "^2.0.4",
     "ws": "^8.18.3"
   },
+  "optionalDependencies": {
+    "@roamhq/wrtc": "^0.10.0"
+  },
   "engines": {
     "node": ">=22.19.0"
   }

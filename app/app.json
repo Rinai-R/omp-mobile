@@ -35,6 +35,7 @@
       "bundleIdentifier": "com.rinai.ompmobile",
       "supportsTablet": false,
       "infoPlist": {
+        "NSLocalNetworkUsageDescription": "OMP Mobile uses your local network to connect directly to your paired computer.",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         }
