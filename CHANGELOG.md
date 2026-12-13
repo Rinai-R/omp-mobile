@@ -4,12 +4,18 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.9.5
+
+Update both the daemon and the phone app to get all the relay fixes in this release.
+
 - The daemon lets connection checks and chat traffic through between parts of large relay transfers. Closing a chat or cancelling a download drops its unsent parts. A slow transfer can pause the local tunnel without the daemon mistaking it for a disconnected phone. Existing phone builds work with this change.
 - The phone now counts incoming relay parts as activity, so a snapshot can take over a minute without triggering a reconnect. A stalled transfer still times out.
 
 ### 中文
 
-- 通过中继传输大段会话记录或文件时，daemon 会在分块之间处理在线探测和聊天消息。关闭聊天或取消下载会丢弃尚未发送的分块。传输较慢导致本机转发暂停时，daemon 不再误判手机掉线。现有手机端无需升级。
+请同时更新电脑端和手机端，以获得本次全部中继连接修复。
+
+- 通过中继传输大段会话记录或文件时，daemon 会在分块之间处理在线探测和聊天消息。关闭聊天或取消下载会丢弃尚未发送的分块。传输较慢导致本机转发暂停时，daemon 不再误判手机掉线。
 - 手机端收到中继分块时会更新连接活跃时间。只要数据在持续到达，加载超过一分钟也不会触发重连。传输停滞时仍会超时重连。
 
 ## v0.9.4
