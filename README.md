@@ -80,11 +80,15 @@ The daemon never starts Rex. Rex not installed, not running, or older than contr
 
 The daemon can also be reached through the public relay of [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) (`https://dsh.r2049.cn`), with no Tailscale and no account. In OMP run `/mobile relay` (or start the daemon with `omp-mobile --relay` and run `omp-mobile relay pair`). Scan the code it shows (**Other ways → Scan to pair**), or paste its link into **Direct address**; the phone shows the computer's key fingerprint and an 8-digit code, which you type where the computer asks. Traffic is end-to-end encrypted between the phone and the daemon (Noise IK, both keys pinned); the relay only forwards ciphertext. Everything works as over Tailscale. `omp-mobile relay status` lists paired phones, `omp-mobile relay revoke <id>` removes one, and removing the computer on the phone ends the pairing too.
 
+With both ends updated, the phone tries a direct WebRTC data channel first. The Computers screen shows the path that answered the latest check. **LAN** uses a local route, **P2P** uses another direct route, and **Relay** forwards encrypted data through the server. The server still handles discovery, authorization and signaling on all three paths. A server that offers STUN can help peers behind NAT find a direct route. If negotiation fails, the phone falls back to Relay.
+
+Direct negotiation exchanges network addresses with the paired device through the signaling service. To disable it, restart the daemon with `OMP_MOBILE_FORCE_RELAY=1`. The daemon also uses Relay when its optional `@roamhq/wrtc` binary is unavailable. The authenticated `/status` response reports `relay.mode` (`Mixed` for simultaneous different paths, `Disconnected` with no phone connected).
+
 A device on your Tailscale account that has the token can run anything OMP can on that computer.
 
 #### Self-hosted relay with account login
 
-The phone and daemon sign in to the same self-hosted relay account, exchanging the password for persistent device credentials. The relay discovers computers and forwards end-to-end encrypted traffic. Deployment details are maintained in the [upstream server documentation](https://github.com/liguobao/ds-harness-remote/tree/main/apps/server).
+The phone and daemon sign in to the same self-hosted relay account, exchanging the password for persistent device credentials. The server discovers computers and forwards encrypted traffic when needed. See the [upstream server documentation](https://github.com/liguobao/ds-harness-remote/tree/main/apps/server) for deployment and `DSH_SERVER_STUN_URLS` configuration.
 
 In the app, **Other ways → Self-hosted relay** takes the server's address and offers what that server supports: its browser sign-ins, or account and password. Once signed in, computers join the same way as on the public relay, with `/mobile login <code> <url>` (the app shows the command with the address). On a server that cannot make computer codes, start the daemon with `omp-mobile --relay <url>` and sign the computer in with `omp-mobile relay login <email>` or `/mobile login`; the password prompt hides input and later starts only need `--relay <url>`. To sign out, use `omp-mobile relay logout` or `/mobile logout`.
 

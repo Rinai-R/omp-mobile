@@ -194,7 +194,7 @@ export function relayConnection(link: RelayLink): Promise<RelayConnection> {
       if (connections.get(key)?.opening === opening) connections.delete(key);
       for (const listener of listeners) listener();
       listeners.clear();
-    });
+    }, lookup.signal);
     // Selection or pairing can change during the encrypted handshake too.
     if (lookup.signal.aborted) {
       await connection.close();

@@ -305,7 +305,11 @@ export class RelayHost {
     const { dir, name, log } = this.options;
     this.identities = new IdentityStore({ directory: dir });
     this.identity = await this.identities.loadOrCreate(name);
-    this.api = new HostServerApi(this.serverUrl, new ServerCredentialStore(this.identities.directory));
+    this.api = new HostServerApi(this.serverUrl, new ServerCredentialStore(this.identities.directory), (url, init) => {
+      // Keep time for host candidates before the phone gives up on direct ICE.
+      if (!url.includes("/api/v1/turn/credentials?")) return fetch(url, init);
+      return fetch(url, { ...init, signal: AbortSignal.any([init.signal, AbortSignal.timeout(1_000)]) });
+    });
     this.api.bindIdentity(this.identity);
     const write = (level) => (line) => log(`relay ${level}: ${line}`);
     this.logger = new SafeLogger({ debug() {}, info: write("info"), warn: write("warn"), error: write("error") });

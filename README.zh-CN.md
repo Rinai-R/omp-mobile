@@ -79,11 +79,15 @@ daemon 不会启动 Rex。Rex 没装、没运行或控制 API 低于 revision 24
 
 守护进程也可以通过 [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) 的公共中继 `https://dsh.r2049.cn` 连接，不需要 Tailscale，也不需要账号。在 OMP 里运行 `/mobile relay`（或用 `omp-mobile --relay` 启动守护进程后运行 `omp-mobile relay pair`）。扫描显示的二维码（**其他方式 → 扫码配对**），或把链接粘贴到 **直连地址**；手机会显示电脑的密钥指纹和 8 位验证码，在电脑提示处输入即可。手机与守护进程之间端到端加密（Noise IK，双方密钥固定），中继只转发密文。功能与 Tailscale 下完全一样。`omp-mobile relay status` 列出已配对手机，`omp-mobile relay revoke <id>` 移除其中一部，在手机上移除这台电脑也会解除配对。
 
+两端更新后，手机会先尝试通过 WebRTC 直连。电脑列表和详情显示最近一次探测实际走的路径。**局域网**和 **P2P** 都由两台设备直接传输数据，**中继**表示由服务器转发密文。三种路径都需要服务器发现设备、鉴权和交换信令。服务器提供 STUN 时，两端可以尝试 NAT 打洞。直连协商失败后，手机会自动回退到中继。
+
+直连协商时，双方会通过信令服务交换候选网络地址。需要关闭直连时，设置环境变量 `OMP_MOBILE_FORCE_RELAY=1` 并重启 daemon。电脑上无法加载可选的 `@roamhq/wrtc` 原生模块时也会使用中继。带鉴权的 `/status` 返回 `relay.mode`，多部手机同时使用不同路径时显示 `Mixed`，没有手机连接时显示 `Disconnected`。
+
 你 Tailscale 账号下持有 token 的设备，可以在那台电脑上执行 OMP 能做的任何事。
 
 #### 自建中继与账号登录
 
-手机与 daemon 登录同一个自建中继账号，将密码换成持久保存的设备凭据。中继负责发现电脑和转发端到端加密的通信。搭建方式见 [原项目服务端文档](https://github.com/liguobao/ds-harness-remote/tree/main/apps/server)。
+手机与 daemon 登录同一个自建中继账号，将密码换成持久保存的设备凭据。服务器负责发现电脑，并在需要时转发端到端加密的通信。搭建方式和 `DSH_SERVER_STUN_URLS` 配置见 [原项目服务端文档](https://github.com/liguobao/ds-harness-remote/tree/main/apps/server)。
 
 在 App 里选 **其他方式 → 自建中继**，填服务器地址后会显示该服务器支持的登录方式：浏览器登录，或账号密码。登录后添加电脑的方式与公共中继相同，用 `/mobile login <码> <url>`（App 会显示带地址的完整命令）。服务器不支持生成电脑码时，用 `omp-mobile --relay <url>` 启动 daemon，再用 `omp-mobile relay login <email>` 或 `/mobile login` 登录；密码输入会隐藏，后续启动只需指定 `--relay <url>`。退出登录可用 `omp-mobile relay logout` 或 `/mobile logout`。
 

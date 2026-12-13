@@ -14,7 +14,7 @@ export function loadRtcFactoryProvider(logger, load = createRequire(import.meta.
   }
 
   const factory = {
-    create({ iceServers, iceTransportPolicy = "all" }) {
+    create({ iceServers = [], iceTransportPolicy = "all" }) {
       try {
         return new RTCPeerConnection({ iceServers, iceTransportPolicy });
       } catch (error) {

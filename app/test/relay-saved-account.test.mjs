@@ -4,6 +4,13 @@ import { test } from "node:test";
 
 function mockRelayStorage(t) {
   const storage = new Map();
+  const connectionModule = "data:text/javascript," + encodeURIComponent(`
+    export class RelayConnection {
+      static async open(_api, _phone, host, onClose) {
+        return { host, onClose, closes: 0, async close() { this.closes++; } };
+      }
+    }
+  `);
   const storageModule = "data:text/javascript," + encodeURIComponent(`
     export default {
       getItem: (...args) => globalThis.__relayTestStorage.getItem(...args),
@@ -19,7 +26,7 @@ function mockRelayStorage(t) {
     resolve(specifier, context, next) {
       if (specifier === "@react-native-async-storage/async-storage") return { url: storageModule, shortCircuit: true };
       if (specifier === "./connection" && context.parentURL.includes("/relay/hosts.ts")) {
-        return { url: "data:text/javascript,export class RelayConnection {}", shortCircuit: true };
+        return { url: connectionModule, shortCircuit: true };
       }
       if (context.parentURL?.endsWith("/relay/pair.ts")) {
         if (specifier === "./tunnel") return { url: "data:text/javascript,export const relayFetch = null", shortCircuit: true };
@@ -176,4 +183,117 @@ test("a browser sign-in keeps the account token for computer codes; the wait fin
   let polls = 0;
   const cancelled = await waitForNewComputer(serverUrl, "rinai", new Set(["already-here", "joined"]), [], () => ++polls > 3, 1);
   assert.equal(cancelled, undefined);
+});
+
+const relay = { serverUrl: "https://recovery.test", hostDeviceId: "alpha" };
+const phone = { deviceId: "phone", name: "Phone", publicKey: "public", privateKey: "private" };
+const tokens = {
+  accessToken: "access-token-123456",
+  accessTokenExpiresAt: Date.now() + 3600000,
+  refreshToken: "refresh-token-123456",
+  refreshTokenExpiresAt: Date.now() + 86400000,
+};
+const host = { deviceId: "alpha", name: "Computer", platform: "linux", role: "host", membershipId: "membership", identityKey: "a".repeat(43) };
+
+test("an unresponsive host lookup releases the paired connection for retry and revocation", async (t) => {
+  mockRelayStorage(t);
+  const { saveCredentials, relayConnection, forgetRelay, savedRelayAccount } = await import("../src/relay/hosts.ts?lookup");
+  await saveCredentials(relay.serverUrl, phone, { account: "anonymous", tokens });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    pending.resolve(signal);
+    return new Promise(() => {}); // This fetch ignores cancellation.
+  });
+  const opening = relayConnection(relay);
+  assert.equal(relayConnection(relay), opening);
+  const signal = await pending.promise;
+  t.mock.timers.tick(10_000);
+  await assert.rejects(opening, { name: "TimeoutError" });
+  assert.equal(signal.aborted, true);
+
+  fetch.mock.mockImplementation(async () => Response.json(host));
+  const connection = await relayConnection(relay);
+  assert.equal(connection.host.deviceId, relay.hostDeviceId);
+  const deletions = [];
+  fetch.mock.mockImplementation(async (url, init) => {
+    deletions.push([url, init.method, init.headers.authorization]);
+    return new Response(null, { status: 204 });
+  });
+  await forgetRelay(relay, []);
+  assert.deepEqual(deletions, [[`${relay.serverUrl}/api/v1/device-memberships/alpha`, "DELETE", `Bearer ${tokens.accessToken}`]]);
+  assert.equal(connection.closes, 1);
+  assert.equal(await savedRelayAccount(relay.serverUrl), undefined);
+});
+
+test("a stalled refresh body releases both presence and connection callers and cannot overwrite a retry", async (t) => {
+  const storage = mockRelayStorage(t);
+  const { saveLogin, relayConnection, relayHost, selectAccountRelay } = await import("../src/relay/hosts.ts?refresh");
+  const link = { ...relay, account: "user" };
+  await saveLogin(link.serverUrl, phone, { account: link.account, tokens: { ...tokens, accessTokenExpiresAt: 1 } });
+  selectAccountRelay(link);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = Promise.withResolvers();
+  const body = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, { signal }) => ({
+    ok: true,
+    json() { pending.resolve(signal); return body.promise; },
+  }));
+  const opening = relayConnection(link);
+  const listing = relayHost(link);
+  const signal = await pending.promise;
+  assert.equal(fetch.mock.callCount(), 1);
+  t.mock.timers.tick(10_000);
+  await Promise.all([opening, listing].map((request) => assert.rejects(request, { name: "TimeoutError" })));
+  assert.equal(signal.aborted, true);
+
+  fetch.mock.mockImplementation(async (url) => {
+    if (url.endsWith("/auth/refresh")) return Response.json(tokens);
+    return Response.json(url.endsWith("/devices") ? { items: [host] } : host);
+  });
+  const [connection, presence] = await Promise.all([relayConnection(link), relayHost(link)]);
+  assert.equal(connection.host.deviceId, presence.deviceId);
+  assert.equal(fetch.mock.callCount(), 4);
+  body.resolve({ ...tokens, accessToken: "stale-access-token-123456" });
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(storage.get("omp.relay.v1"))[link.serverUrl].tokens, tokens);
+});
+
+test("switching account hosts cancels a pending lookup and late closes only reach their own sockets", async (t) => {
+  mockRelayStorage(t);
+  const { saveLogin, relayConnection, selectAccountRelay, onRelayClose } = await import("../src/relay/hosts.ts?selection");
+  const first = { ...relay, account: "user" };
+  const second = { ...first, hostDeviceId: "beta" };
+  await saveLogin(first.serverUrl, phone, { account: first.account, tokens });
+  await assert.rejects(relayConnection(first), /Select this computer/);
+  selectAccountRelay(first);
+  const pending = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, { signal }) => ({
+    ok: true,
+    json() { pending.resolve(signal); return new Promise(() => {}); },
+  }));
+  const opening = relayConnection(first);
+  const signal = await pending.promise;
+  selectAccountRelay(second);
+  assert.equal(signal.aborted, true);
+  await assert.rejects(opening);
+  fetch.mock.mockImplementation(async (url) => Response.json({ ...host, deviceId: url.split("/").pop() }));
+  const old = await relayConnection(second);
+  let previousClosed = 0;
+  onRelayClose(second, () => previousClosed++);
+  selectAccountRelay(first);
+  const active = await relayConnection(first);
+  assert.equal(old.closes, 1);
+  selectAccountRelay(second);
+  const replacement = await relayConnection(second);
+  assert.equal(active.closes, 1);
+  let closed = 0;
+  onRelayClose(second, () => closed++);
+  old.onClose();
+  assert.equal(previousClosed, 1);
+  assert.equal(closed, 0);
+  assert.equal(await relayConnection(second), replacement);
+  replacement.onClose();
+  assert.equal(closed, 1);
+  assert.notEqual(await relayConnection(second), replacement);
 });

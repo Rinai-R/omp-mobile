@@ -200,14 +200,15 @@ export class RelayConnection {
   }
 
   /** Authenticate the same pinned key over direct and relayed connections. */
-  static async open(api: RemoteServerApi, phone: PhoneIdentity, host: RemoteHost, onClose?: () => void): Promise<RelayConnection> {
+  static async open(api: RemoteServerApi, phone: PhoneIdentity, host: RemoteHost, onClose: () => void, signal?: AbortSignal): Promise<RelayConnection> {
     // String-built: React Native's URL has no setters.
     const url = `${api.serverUrl.replace(/^http/i, "ws")}/ws/v1/connect`;
-    const controller = new AbortController();
+    const accessToken = await api.accessToken();
+    if (signal?.aborted) throw signal.reason ?? new Error("Aborted.");
     const transport = new AdaptiveTransport(url, {
       role: "client",
       deviceId: phone.deviceId,
-      accessToken: await api.accessToken(),
+      accessToken,
       refreshAccessToken: async () => (await api.refresh()).accessToken,
       targetDeviceId: host.deviceId,
       preferredTransports: ["lan", "p2p", "relay"],
@@ -216,14 +217,15 @@ export class RelayConnection {
       iceServersTimeoutMs: 1_000,
       negotiateTimeoutMs: 2_500,
       handshakeTimeoutMs: 8_000,
-      signal: controller.signal,
     });
     const core = new RemoteClientCore(new SecureTransport(transport, phone, host), RPC_TIMEOUT_MS);
     const connection = new RelayConnection(host, core);
-    if (onClose !== undefined) core.onClose(onClose);
-    // The control handshake deadline ends at connect.accepted. Bound the
-    // subsequent ICE / relay attach too, even if the native peer stops responding.
-    const timer = setTimeout(() => controller.abort(), CONNECT_MS);
+    core.onClose(onClose);
+    // Closing the carrier interrupts control, ICE, relay attach and Noise, even
+    // after the control socket has stopped listening for an abort.
+    const cancel = () => { void transport.close(); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, CONNECT_MS);
     try {
       await core.connect();
       return connection;
@@ -232,6 +234,7 @@ export class RelayConnection {
       throw error;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
     }
   }
 

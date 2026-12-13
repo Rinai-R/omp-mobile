@@ -4,6 +4,14 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- Update both ends to try direct LAN and P2P connections for relay-paired computers. The phone reports the data path and falls back to the encrypted relay when a direct route is unavailable.
+- A stalled device lookup or token refresh now times out. Switching computers cancels the old handshake, and a late disconnect cannot close a replacement connection.
+
+### 中文
+
+- 两端更新后，通过中继配对的电脑会优先尝试局域网直连和 P2P 打洞。手机显示实际传输路径，直连不可用时自动回退到加密中继。
+- 查询设备和刷新令牌都有超时限制。切换电脑会取消旧握手，旧连接延迟断开也不会影响新连接。
+
 ## v0.9.5
 
 Update both the daemon and the phone app to get all the relay fixes in this release.
