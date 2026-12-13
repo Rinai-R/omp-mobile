@@ -4,6 +4,12 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+- The daemon lets connection checks and chat traffic through between parts of large relay transfers. Closing a chat or cancelling a download drops its unsent parts. A slow transfer can pause the local tunnel without the daemon mistaking it for a disconnected phone. Existing phone builds work with this change.
+
+### 中文
+
+- 通过中继传输大段会话记录或文件时，daemon 会在分块之间处理在线探测和聊天消息。关闭聊天或取消下载会丢弃尚未发送的分块。传输较慢导致本机转发暂停时，daemon 不再误判手机掉线。现有手机端无需升级。
+
 ## v0.9.4
 
 - Sessions in Rex: an omp running in a Rex terminal block is listed with a Rex tag and opens on the phone without a takeover, as a herdr terminal's does: messages, Stop, photos, model and thinking-level changes, files, native tool approvals and dialog keys. The daemon talks to the Rex server's control API and follows its block events; it finds the server through `rex` on PATH or Rex.app's own CLI, and never starts Rex. Without Rex (or with one older than API revision 24) nothing changes, and a Rex started later is picked up within a minute. `--rex auto|on|off`, `--rex-bin`, `--rex-socket`.

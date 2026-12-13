@@ -1044,7 +1044,7 @@ class Daemon {
     this.tunnelServer = createServer((req, res) => void this.handleHttp(req, res));
     this.tunnelServer.on("upgrade", (req, socket, head) => {
       socket.on("error", () => socket.destroy());
-      this.handleUpgrade(req, socket, head);
+      this.handleUpgrade(req, socket, head, true);
     });
   }
 
@@ -1811,7 +1811,7 @@ class Daemon {
     }
   }
 
-  handleUpgrade(req, socket, head) {
+  handleUpgrade(req, socket, head, tunneled = false) {
     const url = new URL(req.url ?? "/", this.baseUrl());
     const match = /^\/sessions\/([^/]+)\/ws$/.exec(url.pathname);
     if (match === null) {
@@ -1833,10 +1833,14 @@ class Daemon {
     // then retries, starting another omp every time. The snapshot (or
     // `open_failed`) follows on the open socket instead.
     this.wsServer.handleUpgrade(req, socket, head, (ws) => {
-      ws.isAlive = true;
-      ws.on("pong", () => {
+      // The tunnel pauses its loopback reader while the relay drains, which
+      // also pauses automatic pongs. Its lifetime follows the encrypted peer.
+      if (!tunneled) {
         ws.isAlive = true;
-      });
+        ws.on("pong", () => {
+          ws.isAlive = true;
+        });
+      }
       /** @type {SessionEntry | undefined} */
       let entry;
       /** Frames the phone sent before the session was ready. */
@@ -2120,9 +2124,8 @@ class Daemon {
   }
 
   /**
-   * Ping every WebSocket and drop the ones that missed the previous beat. A
-   * protocol ping plus a small frame keeps NAT and phone radios from dropping
-   * an idle session silently; the app ignores the frame, older ones too.
+   * Send the phone's heartbeat on both paths. Only direct sockets have a
+   * remote WebSocket peer whose protocol pong tells us it is still there.
    */
   pingClients() {
     const beat = JSON.stringify({ type: "ping", at: Date.now() });
@@ -2131,9 +2134,11 @@ class Daemon {
         ws.terminate();
         continue;
       }
-      ws.isAlive = false;
       try {
-        ws.ping();
+        if (ws.isAlive === true) {
+          ws.isAlive = false;
+          ws.ping();
+        }
         ws.send(beat);
       } catch {
         // Closing; the close handler cleans up.
