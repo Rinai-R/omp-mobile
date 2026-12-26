@@ -81,6 +81,7 @@ export function TabBar({
         accessibilityRole="tablist"
         onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       >
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.veil]} />
         {lensWidth > 0 ? (
           <Animated.View pointerEvents="none" style={[styles.lens, { width: lensWidth }, lens.style]}>
             {level === "liquid" ? (
@@ -93,6 +94,7 @@ export function TabBar({
                 style={StyleSheet.absoluteFill}
               />
             ) : null}
+            {level === "liquid" ? <View style={[StyleSheet.absoluteFill, styles.veil]} /> : null}
             <View style={[StyleSheet.absoluteFill, styles.lensTint]} />
           </Animated.View>
         ) : null}
@@ -131,8 +133,9 @@ export function TabBar({
 function createStyles(c: Palette) {
   return {
     bar: { position: "absolute", left: SIDE, right: SIDE, height: CAPSULE },
+    veil: { backgroundColor: c.capsuleThin, borderRadius: CAPSULE / 2 },
     lens: { position: "absolute", top: LENS_INSET, bottom: LENS_INSET, left: 0, borderRadius: LENS_RADIUS, overflow: "hidden" },
-    lensTint: { backgroundColor: c.lens },
+    lensTint: { backgroundColor: c.lens, borderRadius: LENS_RADIUS, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder },
     tabs: { flex: 1, flexDirection: "row", paddingHorizontal: LENS_INSET },
     tab: { flex: 1, alignItems: "center", justifyContent: "center" },
     // On the icon's top right, ringed in the capsule's colour so it stays crisp over any tint.

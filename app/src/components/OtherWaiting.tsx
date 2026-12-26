@@ -26,10 +26,12 @@ export function OtherWaiting({ entries, machines, onOpen }: {
         {rows.map(({ machine, session }, i) => {
           const name = machineLabel(machine, machines);
           const detail = session.request?.title || session.request?.message;
+          const title = session.title || t("common.session");
           return (
             <Row
               key={`${machine.id}\n${session.id}`}
-              title={session.title || t("common.session")}
+              title={title}
+              accessibilityLabel={[title, name, detail].filter(Boolean).join(", ")}
               detail={<Text style={styles.detail} numberOfLines={1}>{detail ? `${name} · ${detail}` : name}</Text>}
               leading={<QuestionGlyph color={colors.warn} size={20} />}
               onPress={() => onOpen(machine, session)}

@@ -182,7 +182,7 @@ function MachinesScreenImpl({
           />
         ) : (
           <>
-            <LargeTitle y={page.y} title={t("machines.title")} />
+            <View style={styles.bleed}><LargeTitle y={page.y} title={t("machines.title")} /></View>
             {section(t("machines.online"), groups.online)}
             {section(t("machines.checking"), groups.checking)}
             {section(t("machines.offline"), groups.down)}
@@ -262,6 +262,7 @@ function createStyles(c: Palette) {
     root: { flex: 1, backgroundColor: c.bg },
     page: { flex: 1 },
     content: { width: "100%", maxWidth: 600, alignSelf: "center", paddingHorizontal: 16 },
+    bleed: { marginHorizontal: -16 },
     emptyContent: { flexGrow: 1 },
     emptyActions: { gap: 10 },
     trailing: { flexDirection: "row", alignItems: "center", gap: 2, marginRight: -8 },

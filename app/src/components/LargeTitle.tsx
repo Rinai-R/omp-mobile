@@ -183,9 +183,9 @@ function createStyles(c: Palette) {
     sideEnd: { justifyContent: "flex-end" },
     actions: { flexDirection: "row", alignItems: "center", height: GLASS_BUTTON },
     inline: { flex: 1, ...typeScale.inlineTitle, color: c.fg, textAlign: "center" },
-    block: { alignSelf: "flex-start", maxWidth: "100%", paddingHorizontal: 20, paddingTop: 2, paddingBottom: 14, transformOrigin: "left center" },
+    block: { alignSelf: "stretch", paddingHorizontal: 20, paddingTop: 2, paddingBottom: 14, transformOrigin: "left center" },
     press: { alignSelf: "flex-start", maxWidth: "100%" },
     row: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
-    large: { flexShrink: 1, ...typeScale.largeTitle, color: c.fg },
+    large: { flex: 1, ...typeScale.largeTitle, color: c.fg },
   } as const;
 }
