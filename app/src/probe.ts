@@ -1,5 +1,6 @@
 /**
- * How the phone reaches a computer and which sessions currently need attention.
+ * Whether the phone reaches a machine over its one link, Tailscale, and the
+ * one-line words its row and sheet say about it (`summaryOf`).
  *
  * Only type imports here: node:test loads this file directly.
  */
@@ -23,7 +24,6 @@ export type Probe =
       sessionCount: number;
       /** Sessions whose status is "streaming". */
       running: number;
-      waiting: readonly SessionSummary[];
       name: string;
       version: string;
       cwd?: string;
@@ -143,20 +143,13 @@ export async function probeMachine(
     const sessions = sessionsOf(parseJson(sessionsAnswer.text));
     if (sessions === null) throw new ProbeFailure("not-omp");
 
-    let running = 0;
-    const waiting: SessionSummary[] = [];
-    for (const session of sessions) {
-      if (session?.status === "streaming") running++;
-      if ((session?.waiting ?? 0) > 0 && typeof session.id === "string" && typeof session.title === "string") waiting.push(session);
-    }
     return {
       state: "online",
       ...(helloResponse.transportMode !== undefined ? { mode: helloResponse.transportMode } : {}),
       ...(helloResponse.timings && { timings: helloResponse.timings }),
       latencyMs,
       sessionCount: sessions.length,
-      running,
-      waiting,
+      running: sessions.filter((session) => session?.status === "streaming").length,
       name: hello.name,
       version: hello.version,
       ...(machine.relay?.account !== undefined && "cwd" in hello && typeof hello.cwd === "string" ? { cwd: hello.cwd } : {}),
@@ -219,7 +212,7 @@ export function summaryOf(
 ): { dot: Dot; text: string } {
   if (probe === undefined) return { dot: "checking", text: t("probe.checking") };
   if (probe.state === "online") return { dot: "online", text: `${linkName(machine, probe)} · ${sessionsText(probe)}` };
-  if (probe.state === "relay-online") return { dot: "online", text: t("machines.presence") };
+  if (probe.state === "relay-online") return { dot: "online", text: t("probe.relayOnline") };
   const reason = reasonText(probe.reason);
   return {
     dot: "down",

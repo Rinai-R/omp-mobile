@@ -17,7 +17,7 @@ const TITLE_SCAN_BYTES = 512 * 1024;
 const CHUNK_BYTES = 64 * 1024;
 const LSOF_TIMEOUT_MS = 5_000;
 
-/** @typedef {{id: string, title: string, preview?: string, cwd: string, createdAt: number, updatedAt: number, size: number, sessionFile: string}} OmpSession */
+/** @typedef {{id: string, title: string, cwd: string, createdAt: number, updatedAt: number, size: number, sessionFile: string}} OmpSession */
 
 /** Text of an OMP message content field (string or content-part array). */
 function textOfContent(content) {
@@ -50,42 +50,6 @@ export function oneLine(text) {
     .trim()
     .replace(/\s+/g, " ")
     .slice(0, 80);
-}
-
-/** Only visible conversation text belongs in the list. Never copy tool output or reasoning. */
-export function messagePreview(message) {
-  if (message?.role !== "user" && message?.role !== "assistant") return undefined;
-  const content = message.content;
-  const text = typeof content === "string" ? content : Array.isArray(content)
-    ? content.find((part) => part?.type === "text" && typeof part.text === "string" && part.text.trim())?.text
-    : undefined;
-  if (!text) return undefined;
-  const visible = message.role === "user" ? splitFiles(text).text : text;
-  return oneLine(visible.slice(0, 512)).replace(/[\uD800-\uDBFF]$/, "") || undefined;
-}
-
-/** Reuse the header buffer for one bounded tail read. A partially written entry can wait. */
-async function tailPreview(handle, buffer, size, offset) {
-  const start = Math.max(0, size - buffer.length);
-  const length = start === 0 && offset === size ? size : (await handle.read(buffer, 0, buffer.length, start)).bytesRead;
-  let end = length;
-  while (end > 0) {
-    const newline = buffer.lastIndexOf(10, end - 1);
-    if (newline < 0 && start > 0) break;
-    const line = buffer.toString("utf8", newline + 1, end);
-    end = newline;
-    if (!line.includes('"message"')) continue;
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (entry?.type !== "message") continue;
-    const preview = messagePreview(entry.message);
-    if (preview) return preview;
-  }
-  return undefined;
 }
 
 /**
@@ -135,12 +99,9 @@ export async function readSessionFile(file) {
     }
     if (header === undefined || typeof header.id !== "string" || typeof header.cwd !== "string") return undefined;
     const created = Date.parse(header.timestamp);
-    const title = slotTitle || firstPrompt || basename(header.cwd) || "session";
-    const preview = await tailPreview(handle, buffer, info.size, offset);
     return {
       id: header.id,
-      title,
-      ...(preview && preview !== title ? { preview } : {}),
+      title: slotTitle || firstPrompt || basename(header.cwd) || "session",
       cwd: header.cwd,
       createdAt: Number.isFinite(created) ? created : info.birthtimeMs,
       updatedAt: info.mtimeMs,

@@ -21,8 +21,6 @@ import appConfig from "./app.json";
 import * as Attention from "./modules/omp-attention/src";
 import { GlassTarget } from "./modules/omp-glass/src";
 import { AttentionBanner } from "./src/components/AttentionBanner";
-import { OtherWaiting } from "./src/components/OtherWaiting";
-import { otherWaitingSessions } from "./src/inbox";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { MachineSwitcher } from "./src/components/MachineSwitcher";
 import { ScreenStack, type Layer } from "./src/components/ScreenStack";
@@ -33,7 +31,6 @@ import { clearDrafts, draftKeys, loadDrafts } from "./src/drafts";
 import { PortalProvider } from "./src/components/Portal";
 import { MotionScope } from "./src/components/brand";
 import { UpdateSheet } from "./src/components/UpdateSheet";
-import { AutomationsScreen } from "./src/screens/AutomationsScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { MachinesScreen, type AddRequest } from "./src/screens/MachinesScreen";
 import { PairScanner } from "./src/screens/PairScanner";
@@ -159,7 +156,8 @@ export default function App(): ReactNode {
   const [banner, setBanner] = useState<Attention.Attention | null>(null);
   /** A notification tap that arrived before the stored machines were restored. */
   const [pendingOpen, setPendingOpen] = useState<Attention.OpenSession | null>(null);
-  const [waiting, setWaiting] = useState<{ machineId: string; count: number }>();
+  /** Sessions waiting for an answer on the computer on screen, for the Sessions tab's badge. */
+  const [waiting, setWaiting] = useState(0);
   useEffect(() => {
     void Promise.all([loadMachines(), loadSettings(), loadDrafts()]).then(([stored, storedSettings]) => {
       machinesRef.current = stored;
@@ -209,9 +207,6 @@ export default function App(): ReactNode {
   useLayoutEffect(() => {
     selectedMachineId.current = selectedMachine?.id;
   }, [selectedMachine?.id]);
-  const reportWaiting = useCallback((count: number) => {
-    if (selectedMachine !== undefined) setWaiting({ machineId: selectedMachine.id, count });
-  }, [selectedMachine]);
 
   const anonymousRelayIds = machines
     .filter((machine) => machine.relay !== undefined && machine.relay.account === undefined)
@@ -316,7 +311,7 @@ export default function App(): ReactNode {
         .then((probe) => {
           // A selection can change while either kind of probe is in flight.
           if (relay?.account !== undefined && inactiveAccountRelay === (machine.id === selectedMachineId.current)) return;
-          // A computer can be removed or paired again while the old probe is in flight.
+          // A machine removed while it was probed has no row to update.
           if (!machinesRef.current.some((item) => item.id === machine.id && item.token === machine.token && item.url === machine.url)) return;
           setProbes((current) => new Map(current).set(machine.id, probe));
           if (probe.state !== "unreachable") {
@@ -356,6 +351,16 @@ export default function App(): ReactNode {
     },
     [],
   );
+  /** Make a computer the one the Sessions tab shows without leaving the tab on screen (the Computers tab picks one so). */
+  const chooseMachine = useCallback((machine: Machine) => {
+    setRoute((current) => (current.base.kind === "home" ? { base: { ...current.base, machine, create: undefined }, top: current.top } : current));
+    setSettings((current) => {
+      if (current.lastMachineId === machine.id) return current;
+      const next = { ...current, lastMachineId: machine.id };
+      void saveSettings(next);
+      return next;
+    });
+  }, []);
   /** Pop the pushed screen; a chat's home is remembered as the computer to open on. */
   const popScreen = useCallback(() => {
     if (route.top?.kind === "chat") goHome(route.top.machine);
@@ -499,7 +504,7 @@ export default function App(): ReactNode {
   const pager = useRef<TabPagerHandle>(null);
   /** The tab a tap sent the strip to, until React has rendered it: a second quick tap is measured against it. */
   const headingTab = useRef<Tab | null>(null);
-  const tabUnder = { sessions: useSharedValue(0), computers: useSharedValue(0), automations: useSharedValue(0), settings: useSharedValue(0) };
+  const tabUnder = { sessions: useSharedValue(0), computers: useSharedValue(0), settings: useSharedValue(0) };
   /** The tabs' pages, which the tab bar's glass blurs. */
   const tabPages = useRef<View | null>(null);
 
@@ -554,6 +559,7 @@ export default function App(): ReactNode {
         addRequest={addRequest}
         onAddRequestHandled={clearAddRequest}
         onOpen={goHome}
+        onSelect={chooseMachine}
         onRemove={removeMachine}
         onRename={renameMachine}
         onSettings={openSettings}
@@ -576,7 +582,6 @@ export default function App(): ReactNode {
   } else if (route.base.kind === "home") {
     const home = route.base;
     const tab = home.tab;
-    const otherWaiting = otherWaitingSessions(machines, home.machine.id, probes);
     if (headingTab.current === tab) headingTab.current = null;
     // The strip slides on the UI thread now; the change of tab renders after, as a transition React may spread out.
     const selectTab = (next: Tab) => {
@@ -601,8 +606,7 @@ export default function App(): ReactNode {
                 probe={probes.get(home.machine.id)}
                 onOpen={openChat}
                 onPickMachine={openMachinePicker}
-                onWaiting={reportWaiting}
-                otherWaiting={otherWaiting.length > 0 ? <OtherWaiting entries={otherWaiting} machines={machines} onOpen={openChat} /> : undefined}
+                onWaiting={setWaiting}
                 onRetry={retryMachine}
                 newRequest={home.create ?? 0}
                 // Under a pushed chat it stays mounted; coming back to it refreshes the list quietly.
@@ -611,16 +615,13 @@ export default function App(): ReactNode {
               />
               </MotionScope>,
               <MotionScope key="computers" on={route.top === null && tab === "computers"}>{machinesScreen(true)}</MotionScope>,
-              <MotionScope key="automations" on={route.top === null && tab === "automations"}>
-                <AutomationsScreen key={home.machine.id} machine={liveMachine(home.machine)} active={route.top === null && tab === "automations"} under={tabUnder.automations} onOpen={openChat} />
-              </MotionScope>,
               <MotionScope key="settings" on={route.top === null && tab === "settings"}>{settingsScreen()}</MotionScope>,
             ]}
           </TabPager>
         </GlassTarget>
         <TabBar
           current={tab}
-          badge={(waiting?.machineId === home.machine.id ? waiting.count : 0) + otherWaiting.length}
+          badge={waiting}
           onSelect={selectTab}
           under={tabUnder[tab]}
           target={tabPages}

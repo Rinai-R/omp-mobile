@@ -52,7 +52,6 @@ describe("probeMachine", () => {
       latencyMs: 34,
       sessionCount: 2,
       running: 1,
-      waiting: [],
       name: "studio",
       version: "0.1.0",
     });
@@ -61,18 +60,6 @@ describe("probeMachine", () => {
       ["/hello", "/sessions"],
     );
     assert.equal(calls[1].init.headers.authorization, "Bearer secret");
-  });
-
-  it("keeps a single link per waiting session, including blocked terminals without a structured request", async () => {
-    const terminal = { id: "terminal", title: "Review", waiting: 1, status: "idle" };
-    const asking = { id: "ask", title: "Build", waiting: 2, status: "streaming" };
-    stub({
-      "/hello": () => reply(200, HELLO),
-      "/sessions": () => reply(200, { sessions: [terminal, { id: "other", waiting: 0 }, asking] }),
-    });
-    const result = await probeMachine(MACHINE);
-    assert.deepEqual(result.waiting, [terminal, asking]);
-    assert.equal(result.running, 1);
   });
 
   it("is a timeout when fetch rejects with an AbortError", async () => {
