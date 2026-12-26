@@ -157,7 +157,12 @@ function closesFence(line: string, marker: string): boolean {
   return /^(`{3,}|~{3,})$/.test(trimmed) && trimmed[0] === marker[0] && trimmed.length >= marker.length;
 }
 
-function parseLines(lines: string[]): Block[] {
+interface Boundary {
+  line: number;
+  count: number;
+}
+
+function parseLines(lines: string[], boundary?: Boundary): Block[] {
   const blocks: Block[] = [];
   let paragraph: string[] = [];
   const flush = (): void => {
@@ -193,6 +198,12 @@ function parseLines(lines: string[]): Block[] {
     if (blank(line)) {
       flush();
       index += 1;
+      // Only a terminated, top-level blank is a safe place to resume. A list
+      // may still grow across it (another item or an indented continuation).
+      if (boundary !== undefined && index < lines.length && blocks.at(-1)?.kind !== "list") {
+        boundary.line = index;
+        boundary.count = blocks.length;
+      }
       continue;
     }
 
@@ -333,6 +344,31 @@ export function parseBlocks(source: string): Block[] {
   return parseLines(source.replace(/\r\n?/g, "\n").split("\n").map(expandTabs));
 }
 
+/** One per streaming message. Keep completed blocks by identity, out of the history LRU.
+ * Cumulative RPC corrections can replace any part of the message, including the prefix. */
+export function createStreamingParser(): (source: string) => Block[] {
+  let prefix = "";
+  let complete: Block[] = [];
+  return (source) => {
+    const normalized = source.replace(/\r\n?/g, "\n");
+    if (!normalized.startsWith(prefix)) {
+      prefix = "";
+      complete = [];
+    }
+    const lines = normalized.slice(prefix.length).split("\n");
+    const boundary = { line: 0, count: 0 };
+    const blocks = parseLines(lines.map(expandTabs), boundary);
+    const result = complete.length === 0 ? blocks : complete.concat(blocks);
+    if (boundary.line > 0) {
+      let offset = prefix.length;
+      for (let i = 0; i < boundary.line; i += 1) offset += lines[i]!.length + 1;
+      prefix = normalized.slice(0, offset);
+      if (boundary.count > 0) complete = result.slice(0, complete.length + boundary.count);
+    }
+    return result;
+  };
+}
+
 const CACHE_LIMIT = 300;
 const cache = new Map<string, Block[]>();
 
@@ -459,6 +495,8 @@ function linkAt(source: string, at: number): { label: string; url: string; end: 
 
 /** Inline Markdown as nodes; adjacent text is merged. */
 export function parseInline(source: string): Inline[] {
+  // Most short list items and CJK paragraphs contain no inline markers.
+  if (source !== "" && !/[\\`\[<hHwW~*_]/.test(source)) return [{ kind: "text", text: source }];
   const out: Inline[] = [];
   let text = "";
   const push = (node: Inline): void => {

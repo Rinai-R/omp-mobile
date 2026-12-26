@@ -254,7 +254,7 @@ function TranscriptRowImpl({ row, machine, cwd, animate, onOpenStep }: RowProps)
     default:
       body = null;
   }
-  // Always the same wrapper: switching it off after the first frame would remount the row.
+  // A live entrance keeps its wrapper for the lifetime of this cell.
   return (
     <Enter id={row.id} animate={animate && !flying} gap={hidden ? 0 : row.gap}>
       {hidden ? null : body}
@@ -267,7 +267,7 @@ function stepSource(step: Step): unknown {
   return step.kind === "tool" ? step.tool : step.item;
 }
 
-/** Rows are laid out afresh on every change; a row whose items are the same objects need not render again. */
+/** History keeps its identity while streaming. Within a changing turn, compare the sources a row actually uses. */
 function sameRow(a: Row, b: Row): boolean {
   if (a === b) return true;
   if (a.id !== b.id || a.kind !== b.kind || a.gap !== b.gap) return false;
@@ -288,6 +288,7 @@ function sameRow(a: Row, b: Row): boolean {
     case "activity": {
       const other = b as typeof a;
       return (
+        a.turn === other.turn &&
         a.running === other.running &&
         a.failed === other.failed &&
         a.steps.length === other.steps.length &&
@@ -297,6 +298,11 @@ function sameRow(a: Row, b: Row): boolean {
     case "tail": {
       const other = b as typeof a;
       return a.text === other.text && a.at === other.at && a.last === other.last;
+    }
+    case "thinking": {
+      const other = b as typeof a;
+      return a.turn === other.turn && a.item.thinking === other.item.thinking && a.item.thinkingMs === other.item.thinkingMs &&
+        (a.item.streaming === true && a.item.text.trim() === "") === (other.item.streaming === true && other.item.text.trim() === "");
     }
     case "sent":
       return a.tool === (b as typeof a).tool;
@@ -319,15 +325,23 @@ export const TranscriptRow = memo(
 const RISE = 8;
 
 function Enter({ id, animate, gap, children }: { id: string; animate: boolean; gap: number; children: ReactNode }): ReactNode {
-  const value = useEnter(220, !animate);
+  const [entering] = useState(animate);
   const touched = useContext(RowTouchContext);
+  const onTouchStart = touched === undefined ? undefined : () => touched(id);
+  // Most cells mount while scrolling through history. They need no worklet or shared value.
+  if (!entering) return <View style={{ marginTop: gap, paddingHorizontal: GUTTER }} onTouchStart={onTouchStart}>{children}</View>;
+  return <LiveEntrance gap={gap} onTouchStart={onTouchStart}>{children}</LiveEntrance>;
+}
+
+function LiveEntrance({ gap, onTouchStart, children }: { gap: number; onTouchStart?: () => void; children: ReactNode }): ReactNode {
+  const value = useEnter(220);
   const reduced = useReducedMotion();
   const entrance = useAnimatedStyle(() => {
     const v = value.get();
     return { opacity: v, transform: [{ translateY: reduced ? 0 : (1 - v) * RISE }] };
   }, [reduced]);
   return (
-    <Reanimated.View style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]} onTouchStart={touched === undefined ? undefined : () => touched(id)}>
+    <Reanimated.View style={[{ marginTop: gap, paddingHorizontal: GUTTER }, entrance]} onTouchStart={onTouchStart}>
       {children}
     </Reanimated.View>
   );
@@ -627,8 +641,11 @@ const CENTER = { alignItems: "center", justifyContent: "center" } as const;
 
 /** Fades its child in with `progress`; a plain wrapper otherwise. */
 function FadeIn({ progress, children }: { progress: SharedValue<number> | undefined; children: ReactNode }): ReactNode {
-  const fallback = useSharedValue(1);
-  const value = progress ?? fallback;
+  if (progress === undefined) return <View style={FADE_WRAP}>{children}</View>;
+  return <FadingLabel value={progress}>{children}</FadingLabel>;
+}
+
+function FadingLabel({ value, children }: { value: SharedValue<number>; children: ReactNode }): ReactNode {
   const style = useAnimatedStyle(() => ({ opacity: value.get() }));
   return <Reanimated.View style={[FADE_WRAP, style]}>{children}</Reanimated.View>;
 }
@@ -657,26 +674,26 @@ export function Thumbs({
   const styles = useStyles(createStyles);
   const openInGallery = useOpenInGallery();
   const [open, setOpen] = useState<string | null>(null);
-  /** Blob images of a relay machine, fetched through its tunnel by part index. */
-  const [fetched, setFetched] = useState<ReadonlyMap<number, string>>(new Map());
+  /** Load only visible thumbnails. The gallery resolves other parts when opened. */
+  const preview = useMemo(() => parts?.slice(0, max) ?? [], [parts, max]);
+  const [fetched, setFetched] = useState<ReadonlyMap<string, string>>(() => new Map());
   useEffect(() => {
     let live = true;
-    (parts ?? []).forEach((part, index) => {
+    preview.forEach((part) => {
       void relayImageUri(machine, part)?.then((uri) => {
-        if (live && uri !== undefined) setFetched((current) => new Map(current).set(index, uri));
+        if (live && uri !== undefined) setFetched((current) => current.has(part.data) ? current : new Map(current).set(part.data, uri));
       });
     });
     return () => {
       live = false;
     };
-  }, [machine, parts]);
+  }, [machine, preview]);
   const shown = useMemo(
     () =>
-      (parts ?? [])
-        .map((part, index) => ({ part, uri: imageUri(machine, part) ?? fetched.get(index) }))
-        .filter((entry): entry is { part: ImagePart; uri: string } => entry.uri !== undefined)
-        .slice(0, max),
-    [fetched, machine, max, parts],
+      preview
+        .map((part) => ({ part, uri: imageUri(machine, part) ?? fetched.get(part.data) }))
+        .filter((entry): entry is { part: ImagePart; uri: string } => entry.uri !== undefined),
+    [fetched, machine, preview],
   );
   const own = useMemo(() => partsGallery(parts ?? []), [parts]);
   if (shown.length === 0) return null;
@@ -692,7 +709,7 @@ export function Thumbs({
           accessibilityRole="imagebutton"
           accessibilityLabel={t("transcript.openImage")}
         >
-          <Image source={{ uri, headers }} style={[styles.thumb, { width: size, height: size }]} resizeMode="cover" />
+          <Image source={{ uri, headers }} style={[styles.thumb, { width: size, height: size }]} resizeMode="cover" resizeMethod="resize" />
         </Pressable>
       ))}
       <ImageViewer items={own} startKey={open} machine={machine} sessionId={undefined} onClose={() => setOpen(null)} />
@@ -722,7 +739,7 @@ function UserMessage({ item, machine, flight }: { item: MessageItem; machine: Ma
   ) : null;
   return (
     <View style={styles.userRow}>
-      <Thumbs parts={item.images} machine={machine} size={hasText ? 96 : 140} end />
+      {item.images?.length ? <Thumbs parts={item.images} machine={machine} size={hasText ? 96 : 140} end /> : null}
       {item.files !== undefined ? <PhoneFileCards files={item.files} /> : null}
       {flight !== undefined && bubble !== null ? (
         <Landing flight={flight} text={item.text.trim()}>
@@ -864,10 +881,10 @@ function Reply({ item, machine }: { item: MessageItem; machine: Machine }): Reac
   const hasText = item.text.trim() !== "";
   return (
     <View style={styles.reply}>
-      <Thumbs parts={item.images} machine={machine} />
+      {item.images?.length ? <Thumbs parts={item.images} machine={machine} /> : null}
       {hasText ? (
         <View style={styles.replyBubble}>
-          <Markdown text={item.text} caret={streaming ? <Caret /> : undefined} />
+          <Markdown text={item.text} streaming={streaming} caret={streaming ? <Caret /> : undefined} />
         </View>
       ) : null}
     </View>
@@ -921,7 +938,7 @@ function ThinkingRow({ item }: { item: MessageItem }): ReactNode {
         )}
       </Pressable>
       <Collapsible open={open} tapped={tapped} style={styles.thinkingBody}>
-        <Markdown text={(item.thinking ?? "").trim()} variant="thought" />
+        <Markdown text={(item.thinking ?? "").trim()} streaming={active} variant="thought" />
       </Collapsible>
     </View>
   );
@@ -1068,7 +1085,8 @@ function stretches(steps: readonly Step[]): Stretch[] {
  * opens the call in place (command output, a diff, the file it read); a long
  * press, or "Details" under it, opens the whole call in the step sheet.
  */
-function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (step: Step) => void }): ReactNode {
+const ToolRow = memo(function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (step: Step) => void }): ReactNode {
+  useLanguage();
   const styles = useStyles(createStyles);
   const colors = useColors();
   const [open, setOpen] = useState(false);
@@ -1139,7 +1157,7 @@ function ToolRow({ tool, cwd, onOpen }: { tool: ToolItem; cwd: string; onOpen: (
       {isAgentCall(tool.name) ? <SubagentLinks tool={tool} /> : null}
     </View>
   );
-}
+});
 
 function outputOf(tool: ToolItem): string | undefined {
   const value = tool.result ?? tool.partial;

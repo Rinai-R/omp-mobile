@@ -164,6 +164,48 @@ export const FILES_FEATURE = "files";
 export const SENT_FILES_FEATURE = "sent-files";
 /** The daemon takes any file in parts (`/sessions/:id/uploads`) and a prompt's `files` saves them on the computer. */
 export const PROMPT_FILES_FEATURE = "prompt-files";
+export const AUTOMATIONS_FEATURE = "automations";
+
+export interface AutomationDraft {
+  /** Stable across retries of the same confirmed creation. */
+  id: string;
+  prompt: string;
+  cwd: string;
+  at: number;
+  repeat: "once" | "hourly" | "daily" | "weekly";
+}
+
+export interface Automation extends AutomationDraft {
+  nextAt: number | null;
+  last?: { at: number; status: "running" | "done" | "failed" | "missed" | "interrupted" };
+  session?: SessionSummary;
+}
+
+export interface AutomationList {
+  cwd: string;
+  automations: Automation[];
+}
+
+/** `null` means the computer answered and needs an update. Offline errors stay distinct. */
+export async function listAutomations(machine: Machine, negotiate: boolean, signal: AbortSignal): Promise<AutomationList | null> {
+  if (negotiate) {
+    const info = await request<Hello>(machine, "/hello", { signal });
+    if (!info.features?.includes(AUTOMATIONS_FEATURE)) return null;
+  }
+  return request<AutomationList>(machine, "/automations", { signal });
+}
+
+export function createAutomation(machine: Machine, draft: AutomationDraft): Promise<AutomationList> {
+  return request(machine, "/automations", { method: "POST", body: JSON.stringify({ ...draft, confirmed: true }) });
+}
+
+export function setAutomationEnabled(machine: Machine, id: string, enabled: boolean): Promise<AutomationList> {
+  return request(machine, `/automations/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ enabled, confirmed: enabled }) });
+}
+
+export function removeAutomation(machine: Machine, id: string): Promise<AutomationList> {
+  return request(machine, `/automations/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
 
 /**
  * A session's downloadable files (`files`), newest first, with the directory the daemon resolved them in.

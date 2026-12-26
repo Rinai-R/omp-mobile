@@ -10,11 +10,20 @@
 import type { TransportStats } from "@dsh-remote/protocol";
 import type { Machine, RelayLink } from "./types";
 
+/** Durations of the active connection's initial dial. Never include peer addresses or credentials. */
+export interface DialTimings {
+  lookupMs: number;
+  transportMs: number;
+  iceMs?: number;
+  handshakeMs: number;
+}
+
 /** The part of `Response` the app reads. */
 export interface MachineResponse {
   status: number;
   /** Actual data path for a paired computer, sampled when the answer arrives. */
   transportMode?: TransportStats["mode"];
+  timings?: DialTimings;
   ok: boolean;
   text(): Promise<string>;
   json(): Promise<unknown>;

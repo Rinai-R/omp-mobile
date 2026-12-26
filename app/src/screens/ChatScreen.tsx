@@ -1,5 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AppState,
   FlatList,
@@ -10,6 +10,7 @@ import {
   Text,
   View,
   type GestureResponderEvent,
+  type LayoutChangeEvent,
   type ListRenderItem,
   type TextInput,
 } from "react-native";
@@ -33,28 +34,25 @@ import { Composer } from "../components/Composer";
 import { GLASS_BUTTON, GlassButton, GlassPanel, GlassPressable, ScrollEdge } from "../components/Glass";
 import { markSeen } from "../sessionMarks";
 import { draftKeys, readDraft, writeDraft } from "../drafts";
-import { GlassTarget } from "../../modules/omp-glass/src";
 import { BackGlyph, ChevronDownGlyph, CopyGlyph, FileGlyph, ForkGlyph, WarningGlyph } from "../components/icons";
 import { FileLinksContext, SessionFilesSheet, useSessionFiles } from "../components/FileCards";
 import { GalleryProvider } from "../components/ImageViewer";
-import { galleryOf } from "../gallery";
 import { ModelSheet } from "../components/ModelSheet";
 import { TodoPanel } from "../components/TodoPanel";
 import { SubagentLinksContext, useSessionSubagents } from "../components/SubagentLinks";
 import { SubagentScreen } from "../components/Subagents";
-import { isAgentCall } from "../subagents";
 import { ToolSheet } from "../components/ToolSheet";
 import { SendFlightLayer, TranscriptFolds, TranscriptRow, type ListPin } from "../components/Transcript";
 import { Banner, Button, ConfirmSheet, Sheet } from "../components/ui";
 import { haptic } from "../haptics";
 import { popIn, popOut } from "../motion";
-import { applyEvent, dropEchoed, localUserMessage, noticeItem, snapshotItems, withStreaming } from "../messages";
+import { applyEvents, dropEchoed, localUserMessage, noticeItem, snapshotItems, withStreaming } from "../messages";
 import { displayName } from "../machines";
-import { layoutRows, rowAt, type Row, type Step } from "../rows";
+import { rowAt, type Row, type Step } from "../rows";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { canTakeOver, confirmBody, heldLine } from "../takeover.ts";
 import { todoPhases, todoProgress } from "../todos";
-import { keepLive, prependHistory } from "../liveRows";
+import { createChatLayout, keepLive, prependHistory } from "../liveRows";
 import { refreshTranscript, setSyncOnScreen } from "../sync";
 import { loadCached, loadTail, markViewed, saveCached } from "../transcripts";
 import { useSendFlight } from "../sendFlight";
@@ -92,6 +90,8 @@ const UNREACHABLE_AFTER_MS = 5_000;
 const NEAR_BOTTOM = 160;
 /** Rows the transcript renders first, newest first; the list keeps them mounted (`holdAnchor`). */
 const INITIAL_ROWS = 14;
+/** A short, bounded window for text and tool updates. Lifecycle events flush it immediately. */
+const STREAM_INTERVAL_MS = 60;
 /** How long a reopened chat waits for enough of its transcript to put the reader back where they were. */
 const RESTORE_WITHIN_MS = 2_500;
 /** The composer's gap to the screen's sides and the home indicator. */
@@ -144,8 +144,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const listRef = useRef<FlatList<Row>>(null);
   /** The same list for the UI thread: a row that unfolds moves it every frame (`ListPin`). */
   const listUI = useAnimatedRef<FlatList<Row>>();
-  /** The transcript as the header's and composer's glass show it. */
-  const transcriptGlass = useRef<View>(null);
+  const setListRef = useCallback((node: FlatList<Row> | null) => {
+    listRef.current = node;
+    listUI(node);
+  }, [listUI]);
   const composerInput = useRef<TextInput>(null);
   const flight = useSendFlight();
   const socketRef = useRef<SessionSocket | null>(null);
@@ -191,16 +193,17 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [step, setStep] = useState<Step | null>(null);
-  const agentCalls = useMemo(() => {
-    let any = false;
-    let running = false;
-    for (const item of items) {
-      if (item.kind !== "tool" || !isAgentCall(item.name)) continue;
-      any = true;
-      if (item.status === "running") running = true;
-    }
-    return { any, running };
-  }, [items]);
+  const streaming = state?.isStreaming === true;
+  const queued = useMemo(
+    () => [...(state?.queuedMessages?.steering ?? []), ...(state?.queuedMessages?.followUp ?? [])],
+    [state?.queuedMessages],
+  );
+  const [layout] = useState(createChatLayout);
+  const { rows, gallery, firstPrompt, agentCalls, queuedElsewhere } = useMemo(
+    () => layout(items, streaming, queued),
+    [items, layout, streaming, queued],
+  );
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [features, setFeatures] = useState<string[]>([]);
   /** The subagent opened from its row in the chat. */
   const [openSubagent, setOpenSubagent] = useState<Subagent | null>(null);
@@ -256,44 +259,25 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const savedStateRef = useRef<string | undefined>(undefined);
   /** A save waiting for the screen to settle; run at once when the chat is left. */
   const saveRef = useRef<(() => void) | null>(null);
-  /**
-   * Streaming events arrive once per token/chunk. Applying each one to React state
-   * re-renders the whole transcript per chunk, which stalls the JS thread on slower
-   * Android runtimes and lets the relay's send queue back up. Coalesce events that
-   * land in the same animation frame into one `setItems`, following the upstream
-   * DeepSeek Harness fix (anywhere-labs/dsh-desktop#747).
-   */
+  // An update can arrive every 20 ms. Group nearby deltas without delaying
+  // message boundaries, tool results or the end of a run.
   const eventQueueRef = useRef<Record<string, unknown>[]>([]);
-  const eventFrameRef = useRef<number | null>(null);
-  const eventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flushEvents = useCallback(() => {
-    eventFrameRef.current = null;
-    eventTimerRef.current = null;
-    const queued = eventQueueRef.current;
+  const eventTimerRef = useRef<number | undefined>(undefined);
+  const cancelPendingEvents = useCallback(() => {
+    clearTimeout(eventTimerRef.current);
+    eventTimerRef.current = undefined;
     eventQueueRef.current = [];
-    if (queued.length === 0) return;
-    setItems((current) => queued.reduce(applyEvent, current));
   }, []);
+  const flushEvents = useCallback(() => {
+    const queued = eventQueueRef.current;
+    cancelPendingEvents();
+    if (queued.length > 0) setItems((current) => applyEvents(current, queued));
+  }, [cancelPendingEvents]);
   const queueEvent = useCallback((event: Record<string, unknown>) => {
     eventQueueRef.current.push(event);
-    if (eventFrameRef.current !== null || eventTimerRef.current !== null) return;
-    if (typeof requestAnimationFrame === "function" && typeof cancelAnimationFrame === "function") {
-      eventFrameRef.current = requestAnimationFrame(() => flushEvents());
-    } else {
-      eventTimerRef.current = setTimeout(flushEvents, 16);
-    }
+    if (event.type !== "message_update" && event.type !== "tool_execution_update") flushEvents();
+    else if (eventTimerRef.current === undefined) eventTimerRef.current = setTimeout(flushEvents, STREAM_INTERVAL_MS);
   }, [flushEvents]);
-  const cancelPendingEvents = useCallback(() => {
-    if (eventFrameRef.current !== null) {
-      cancelAnimationFrame(eventFrameRef.current);
-      eventFrameRef.current = null;
-    }
-    if (eventTimerRef.current !== null) {
-      clearTimeout(eventTimerRef.current);
-      eventTimerRef.current = null;
-    }
-    eventQueueRef.current = [];
-  }, []);
   /** A prompt the daemon has not accepted yet, restored to the box if it refuses it. */
   const pending = useRef<{ text: string; attachments: Attachment[] } | null>(null);
   /** Effects follow the computer by how it is reached, not by object: a rename must not reconnect. */
@@ -668,7 +652,6 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     return () => clearTimeout(timer);
   }, [connected, opening, failure]);
 
-  const streaming = state?.isStreaming === true;
   /** Turns seen ending here: each may have sent files, so the list of them is asked again. */
   const [turnsEnded, setTurnsEnded] = useState(0);
   const wasStreaming = useRef(streaming);
@@ -914,27 +897,6 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
       .catch(() => undefined);
   }, [failure, initialSession.id, machine, show]);
 
-  // Rows newest first: the list is inverted, so it rests on the newest message and grows upward.
-  const queued = useMemo(
-    () => [...(state?.queuedMessages?.steering ?? []), ...(state?.queuedMessages?.followUp ?? [])],
-    [state?.queuedMessages],
-  );
-  // A message sent from here that OMP holds for its next step reads "Queued" on its bubble; the
-  // composer lists only the queued ones not on screen (sent from the terminal or another phone).
-  const { shown, queuedElsewhere } = useMemo(() => {
-    const left = [...queued];
-    const marked = items.map((item) => {
-      if (item.kind !== "message" || item.local !== true) return item;
-      const at = left.findIndex((text) => text.trim() === item.text.trim());
-      if (at === -1) return item.queued === true ? { ...item, queued: false } : item;
-      left.splice(at, 1);
-      return { ...item, queued: true };
-    });
-    return { shown: marked, queuedElsewhere: left };
-  }, [items, queued]);
-  const rows = useMemo(() => layoutRows(shown, streaming).reverse(), [shown, streaming]);
-  /** The chat's pictures, oldest first, for the image viewer to page through. */
-  const gallery = useMemo(() => galleryOf(rows).reverse(), [rows]);
   /** The open step as it is now: a running tool's output keeps arriving while its sheet is open. */
   const openStep = useMemo(() => {
     if (step === null || step.kind !== "tool") return step;
@@ -968,9 +930,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const awayUI = useSharedValue(false);
   const contentH = useRef(0);
   const viewH = useRef(0);
-  /** The list runs the full height under both glass bars; their measured heights are its insets. */
+  /** The inverted list fills the screen. Inset its content by the measured controls. */
   const [topH, setTopH] = useState(() => insets.top + 54);
   const [bottomH, setBottomH] = useState(() => insets.bottom + 64);
+  const listPadding = useMemo(() => ({ paddingTop: 16 + bottomH, paddingBottom: 12 + topH }), [bottomH, topH]);
   /** A row opened or closed on a tap moves the list by what it gains, on the UI thread, so the tapped header stays put. */
   const pin = useMemo<ListPin>(() => ({ list: listUI, offset: scrollY }), [listUI, scrollY]);
   /**
@@ -1044,6 +1007,15 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
     scrollY.set(target);
     listRef.current?.scrollToOffset({ offset: target, animated: false });
   }, [scrollY]);
+  const onListLayout = useCallback((event: LayoutChangeEvent) => {
+    viewH.current = event.nativeEvent.layout.height;
+  }, []);
+  const onListSize = useCallback((_: number, height: number) => {
+    contentH.current = height;
+    tryRestore(false);
+  }, [tryRestore]);
+  const anchor = heldRow === null ? (away ? 0 : undefined) : holdAnchor(rows.findIndex((row) => row.id === heldRow), INITIAL_ROWS);
+  const position = useMemo(() => anchor === undefined ? undefined : { minIndexForVisible: anchor }, [anchor]);
   useEffect(() => {
     if (restore.current === null) return undefined;
     const timer = setTimeout(() => tryRestore(true), RESTORE_WITHIN_MS);
@@ -1144,9 +1116,9 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
   const folder = session.cwd.split("/").filter(Boolean).at(-1) ?? session.cwd;
   // A session started here is named by the daemon after its first prompt; until the
   // next snapshot brings that name, take it from the transcript the same way.
-  const firstPrompt = items.find((item) => item.kind === "message" && item.role === "user" && item.text.trim() !== "");
-  const title =
-    session.title === folder && firstPrompt?.kind === "message" ? firstPrompt.text.replace(/\s+/g, " ").trim().slice(0, 80) : session.title;
+  const title = useMemo(() => session.title === folder && firstPrompt !== undefined
+    ? firstPrompt.replace(/\s+/g, " ").trim()
+    : session.title, [firstPrompt, folder, session.title]);
   const failed = failure === null ? null : failureText(failure);
   const offerTakeover = failure !== null && canTakeOver(failure.status, features);
   // A session a terminal holds is not broken: the card under the header says where it is and offers to take it.
@@ -1191,45 +1163,33 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         keyboardVerticalOffset={-insets.bottom}
       >
         <View style={styles.stage}>
-        <GlassTarget ref={transcriptGlass} style={StyleSheet.absoluteFill}>
+        <View style={StyleSheet.absoluteFill}>
           <TranscriptFolds pin={pin} onRowTouch={onRowTouch} onMessageAction={canFork ? openMessageAction : undefined} flight={flight} live={live.current}>
           <Reanimated.FlatList
-            ref={(node: FlatList<Row> | null) => {
-              listRef.current = node;
-              listUI(node);
-            }}
+            ref={setListRef}
             inverted
             data={rows}
             keyExtractor={keyOf}
             renderItem={renderItem}
             onScroll={onScroll}
             scrollEventThrottle={16}
-            onLayout={(event) => {
-              viewH.current = event.nativeEvent.layout.height;
-            }}
-            onContentSizeChange={(_, height) => {
-              contentH.current = height;
-              tryRestore(false);
-            }}
+            onLayout={onListLayout}
+            onContentSizeChange={onListSize}
             // Android scrolls a selection "into view" as it starts; through the inverted (flipped) list it
             // reads the selection's place mirrored and throws the list the wrong way. The list never needs it.
             scrollsChildToFocus={false}
-            contentContainerStyle={[styles.list, { paddingTop: 16 + bottomH, paddingBottom: 12 + topH }]}
+            contentContainerStyle={listPadding}
             // Dimmed when the screen says why there is nothing; a history read over HTTP stays legible.
             style={failure !== null && rows.length === 0 ? styles.listDim : undefined}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             // At the bottom the inverted list keeps the newest row pinned while it streams and grows.
             // Scrolled up, or holding a text selection, the rows in view stay put while new ones arrive below.
-            maintainVisibleContentPosition={
-              heldRow !== null
-                ? { minIndexForVisible: holdAnchor(rows.findIndex((row) => row.id === heldRow), INITIAL_ROWS) }
-                : away
-                  ? { minIndexForVisible: 0 }
-                  : undefined
-            }
+            maintainVisibleContentPosition={position}
             initialNumToRender={INITIAL_ROWS}
-            windowSize={11}
+            windowSize={7}
+            maxToRenderPerBatch={6}
+            updateCellsBatchingPeriod={32}
             onScrollToIndexFailed={onScrollToIndexFailed}
           />
           </TranscriptFolds>
@@ -1239,10 +1199,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
               <EmptyHero cwd={session.cwd} waiting={!connected} />
             </View>
           ) : null}
-        </GlassTarget>
+        </View>
         {/* No bars: the transcript dissolves into the screen's top and bottom, and the chrome floats on it. */}
-        <ScrollEdge edge="top" height={topH + EDGE_RUN} />
-        <ScrollEdge edge="bottom" height={bottomH + EDGE_RUN} />
+        <ChatEdge edge="top" height={topH + EDGE_RUN} />
+        <ChatEdge edge="bottom" height={bottomH + EDGE_RUN} />
         {away ? (
           <AnimatedPressable
             entering={pillIn}
@@ -1252,7 +1212,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
             accessibilityRole="button"
             accessibilityLabel={unseen > 0 ? t("chat.unseen", { count: unseen }) : t("chat.jumpA11y")}
           >
-            <GlassPanel target={transcriptGlass} radius={JUMP / 2}>
+            <GlassPanel radius={JUMP / 2}>
               <View style={unseen > 0 ? styles.jumpPill : styles.jumpRound}>
                 <ChevronDownGlyph size={15} color={colors.fgMuted} />
                 {unseen > 0 ? (
@@ -1266,12 +1226,17 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         ) : null}
         <View style={{ paddingTop: insets.top }} onLayout={(event) => setTopH(event.nativeEvent.layout.height)}>
         <View style={styles.header}>
-          <GlassButton target={transcriptGlass} onPress={onBack} label={t("common.back")}>
+          <GlassButton onPress={onBack} label={t("common.back")}>
             <BackGlyph size={22} color={colors.fg} />
           </GlassButton>
-          {/* The title is the switcher: a capsule of glass that answers the touch, then the sessions open. */}
-          <GlassPressable radius={GLASS_BUTTON / 2} onPress={onSwitch} label={t("chat.switchA11y", { title })} style={styles.titleWrap}>
-          <GlassPanel target={transcriptGlass} radius={GLASS_BUTTON / 2}>
+          <GlassPressable
+            radius={GLASS_BUTTON / 2}
+            onPress={onSwitch}
+            onLongPress={() => setDetailsOpen(true)}
+            label={t("chat.switchA11y", { title })}
+            style={styles.titleWrap}
+          >
+          <GlassPanel radius={GLASS_BUTTON / 2}>
           <View style={styles.title}>
             <View style={styles.titleRow}>
               <Text style={styles.titleText} numberOfLines={1}>
@@ -1306,7 +1271,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
                         ? `${folder} · ${t("chat.viaHerdr", { terminal: state.terminal ?? state.herdrTerminal ?? "" })}`
                         : state?.via === "rex"
                           ? `${folder} · ${t("chat.viaRex", { terminal: state.terminal ?? "" })}`
-                        : `${folder} · ${model}`}
+                        : `${folder} · ${displayName(machine)}`}
               </Text>
             </View>
           </View>
@@ -1314,7 +1279,6 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           </GlassPressable>
           {canSent ? (
             <GlassButton
-              target={transcriptGlass}
               onPress={() => {
                 sessionFiles.refresh();
                 setFilesOpen(true);
@@ -1330,7 +1294,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
 
         {error !== null ? <Banner floating text={error} onPress={() => setError(null)} /> : null}
         {status === "offline" ? (
-          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
+          <GlassPanel radius={radius.xl} style={styles.card}>
             <View style={styles.offline} accessibilityLiveRegion="polite">
               <Text style={styles.offlineText}>
                 {rows.length > 0 ? t("chat.offlineSaved", { name: displayName(machine) }) : t("chat.offlineEmpty", { name: displayName(machine) })}
@@ -1340,7 +1304,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         ) : null}
 
         {failure !== null && offerTakeover ? (
-          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
+          <GlassPanel radius={radius.xl} style={styles.card}>
           <View style={styles.failure}>
             <View style={styles.held}>
               <WarningGlyph size={18} color={colors.warn} />
@@ -1364,7 +1328,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           </View>
           </GlassPanel>
         ) : failed !== null && failure !== null ? (
-          <GlassPanel target={transcriptGlass} radius={radius.xl} style={styles.card}>
+          <GlassPanel radius={radius.xl} style={styles.card}>
           <View style={styles.failure}>
             <WarningGlyph size={20} color={colors.warn} />
             <Text style={styles.failureTitle}>{failed.title}</Text>
@@ -1384,10 +1348,10 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         ) : null}
         </View>
 
-        {/* The composer floats over the transcript's end, in pieces of glass; the transcript runs on under it. */}
+        {/* The transcript runs under the composer. Keep the controls opaque as it moves. */}
         <View pointerEvents="box-none" style={[styles.dock, { paddingBottom: DOCK_GAP + insets.bottom }]} onLayout={(event) => setBottomH(event.nativeEvent.layout.height)}>
         {todoProgress(todos).total > 0 ? (
-          <GlassPanel target={transcriptGlass} radius={18}>
+          <GlassPanel radius={18}>
             <TodoPanel phases={todos} />
           </GlassPanel>
         ) : null}
@@ -1411,7 +1375,6 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
           queued={queuedElsewhere}
           onModel={openPicker}
           inputRef={composerInput}
-          glass={transcriptGlass}
         />
         </View>
         </View>
@@ -1473,6 +1436,11 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
         onConfirm={takeOver}
         onClose={() => setConfirmTake(false)}
       />
+      <Sheet visible={detailsOpen} title={t("chat.render.details")} onClose={() => setDetailsOpen(false)}>
+        <Text selectable style={styles.detailTitle}>{title}</Text>
+        <Text selectable style={styles.actionBody}>{displayName(machine)}</Text>
+        <Text selectable style={styles.detailPath}>{session.cwd}</Text>
+      </Sheet>
       <Sheet visible={messageAction !== null} title={t("fork.messageTitle")} onClose={() => setMessageAction(null)}>
         <Text style={styles.actionQuote} numberOfLines={4}>
           {messageAction?.text.trim() ?? ""}
@@ -1528,6 +1496,7 @@ export function ChatScreen({ machine, session: initialSession, focus, onBack, on
 }
 
 const AnimatedPressable = Reanimated.createAnimatedComponent(Pressable);
+const ChatEdge = memo(ScrollEdge);
 
 function keyOf(row: Row): string {
   return row.id;
@@ -1538,7 +1507,7 @@ function createStyles(c: Palette) {
   const jumpFace = { flexDirection: "row", alignItems: "center", height: JUMP } as const;
   return {
     root: { flex: 1, backgroundColor: c.bg },
-    // The list fills the stage under both glass bars; the bars stay in flow at its two ends.
+    // The list fills the stage under the header and composer, which stay in flow at its two ends.
     stage: { flex: 1, justifyContent: "space-between" },
     dock: { paddingHorizontal: DOCK_SIDE, gap: 8 },
     header: { height: 54, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, gap: 8 },
@@ -1549,14 +1518,12 @@ function createStyles(c: Palette) {
     titlePressed: { opacity: 0.6 },
     titleText: { flexShrink: 1, fontFamily: SANS, fontSize: 14.5, lineHeight: 19, fontWeight: "600", letterSpacing: -0.3, color: c.fg, textAlign: "center" },
     subtitleRow: { flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" },
-    // Small text over glass: muted ink at 500, not the faint 400 the bare page could take.
     subtitle: { flexShrink: 1, fontFamily: SANS, fontSize: 11.5, lineHeight: 15, fontWeight: "500", color: c.fgMuted },
 
-    // Cards under the header (offline, held, failed) float on the transcript as glass.
+    // Status cards float under the header.
     card: { marginHorizontal: 12, marginTop: 6 },
     offline: { paddingHorizontal: 16, paddingVertical: 10 },
     offlineText: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
-    list: { paddingTop: 16, paddingBottom: 12 },
     listDim: { opacity: 0.5 },
     // The way back to the newest message: a small floating circle, a pill when it can say how many arrived.
     jump,
@@ -1568,7 +1535,6 @@ function createStyles(c: Palette) {
       padding: 16,
       gap: 8,
       borderRadius: radius.xl,
-      // A warning's tint over the glass.
       backgroundColor: c.warnSoft,
     },
     failureTitle: { fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "600", color: c.fg, marginTop: 4 },
@@ -1589,6 +1555,8 @@ function createStyles(c: Palette) {
     heldText: { flex: 1, color: c.fg },
     taking: { flexDirection: "row", gap: 10, alignItems: "center", marginTop: 4, minHeight: 38 },
     takeError: { fontFamily: SANS, fontSize: 13, lineHeight: 19, color: c.err },
+    detailTitle: { fontFamily: SANS, fontSize: 18, lineHeight: 25, fontWeight: "600", color: c.fg },
+    detailPath: { fontFamily: MONO, fontSize: 13, lineHeight: 19, color: c.fgMuted },
     actionQuote: {
       fontFamily: SANS,
       fontSize: 14,

@@ -6,12 +6,15 @@
  * (Noise IK, pinned keys). The relay only forwards ciphertext for tunnel data.
  *
  * Over the encrypted channel the phone speaks a small tunnel (`createTunnelRouter`):
- *   rpc `omp.http.open` {id, method, path, headers?, body? (text)} -> {status, headers: {content-type, content-length?}}
- *   rpc `omp.ws.open`   {id, path}                            -> {}
+ *   rpc `omp.http.open` {id, method, path, headers?, body? (text), flow?} -> {status, headers: {content-type, content-length?}}
+ *   rpc `omp.ws.open`   {id, path, flow?}                      -> {}
  *   rpc `omp.ws.send`   {id, text}                            -> {}
  *   rpc `omp.close`     {id}                                  -> {}
+ *   rpc `omp.ack`       {upto}                                 -> {}
  *   event `omp.data`    {id, text? (a text body or WebSocket message part), data? (base64 of a binary body),
- *                        more? (the WebSocket message continues), done?, error?}
+ *                        more? (the WebSocket message continues), done?, error?, upto?}
+ * With `flow: true`, echo `upto` cumulatively for this connection, even for
+ * cancelled handles. Old hosts ignore `flow`, old clients never receive `upto`.
  * Requests go to the daemon's loopback tunnel listener with its token added,
  * so a paired phone gets exactly what a phone on the tailnet gets.
  */
@@ -31,6 +34,7 @@ import {
   createRpcResponse,
 } from "../vendor/dsh-remote-host.mjs";
 import { loadRtcFactoryProvider } from "./rtc.mjs";
+import { TunnelScheduler } from "./tunnel-scheduler.mjs";
 
 /** Marks a request that came through the relay tunnel (set by the tunnel, never by the phone). */
 export const RELAY_HEADER = "x-omp-mobile-relay";
@@ -77,22 +81,30 @@ function* textParts(text, websocket) {
 
 /**
  * One phone connection's tunnel to the daemon at 127.0.0.1:`port`.
- * @param {{port: number, token: string}} target
+ * @param {{port: number, token: string, onStall?: () => void}} target
  * @param {(message: object) => Promise<void>} send Encrypted delivery to that phone.
  */
 export function createTunnelRouter(target, send) {
   /** @type {Map<string, {close(): void, socket?: WebSocket}>} */
   const handles = new Map();
-  let out = Promise.resolve();
+  const scheduler = new TunnelScheduler((data) => send(createEvent("omp.data", data)), () => {
+    closePeerStreams();
+    target.onStall?.();
+  });
+  function closePeerStreams() {
+    scheduler.close();
+    for (const handle of handles.values()) handle.close();
+  }
   // Only one part per handle may wait on the shared link. Otherwise a snapshot
   // queues megabytes ahead of /hello and keeps sending after the chat closes.
-  const register = (id, stop, socket) => {
-    const handle = { socket, close };
+  const register = ({ id, flow }, stop, socket) => {
+    const handle = { id, flow: flow === true, socket, close };
     handles.set(id, handle);
     const active = () => handles.get(id) === handle;
     function close() {
       if (!active()) return;
       handles.delete(id);
+      scheduler.cancel(handle);
       stop();
     }
     let tail = Promise.resolve();
@@ -101,12 +113,8 @@ export function createTunnelRouter(target, send) {
       const pending = tail.then(async () => {
         for (const part of parts) {
           if (!active()) return;
-          out = out.then(async () => {
-            if (!active()) return;
-            await send(createEvent("omp.data", { id, ...part }));
-            if (part.done && active()) handles.delete(id);
-          }).catch(close);
-          await out;
+          await scheduler.push(handle, part);
+          if (part.done && active()) handles.delete(id);
         }
         if (tail === pending && active()) resume?.();
       });
@@ -122,7 +130,6 @@ export function createTunnelRouter(target, send) {
 
   const openHttp = (params) => {
     claim(params.id);
-    const { id } = params;
     const method = typeof params.method === "string" ? params.method.toUpperCase() : "GET";
     if (!METHODS.has(method)) throw new TunnelError("INVALID_MESSAGE", "Invalid method.");
     const url = tunnelPath(params.path);
@@ -190,7 +197,7 @@ export function createTunnelRouter(target, send) {
           if (!ended) enqueue([{ done: true, error: "closed" }]);
         });
       });
-      const { enqueue, close } = register(id, () => request.destroy());
+      const { enqueue, close } = register(params, () => request.destroy());
       request.on("error", () => {
         if (settled) return; // The response's close event ends an interrupted body.
         close();
@@ -202,7 +209,6 @@ export function createTunnelRouter(target, send) {
 
   const openWs = (params) => {
     claim(params.id);
-    const { id } = params;
     const url = tunnelPath(params.path);
     url.searchParams.set("token", target.token);
     return new Promise((resolveOpen, rejectOpen) => {
@@ -212,7 +218,7 @@ export function createTunnelRouter(target, send) {
         maxPayload: 256 * 1024 * 1024,
       });
       let opened = false;
-      const { enqueue, close } = register(id, () => socket.terminate(), socket);
+      const { enqueue, close } = register(params, () => socket.terminate(), socket);
       socket.on("open", () => {
         opened = true;
         resolveOpen({});
@@ -246,6 +252,9 @@ export function createTunnelRouter(target, send) {
         await new Promise((resolveSend, rejectSend) => socket.send(params.text, (error) => (error ? rejectSend(new TunnelError("CONNECTION_FAILED", "Socket closed.")) : resolveSend())));
         return {};
       }
+      case "omp.ack":
+        if (!scheduler.acknowledge(params.upto)) throw new TunnelError("INVALID_MESSAGE", "Invalid stream acknowledgement.");
+        return {};
       case "omp.close":
         handles.get(params.id)?.close();
         return {};
@@ -265,9 +274,7 @@ export function createTunnelRouter(target, send) {
         return createRpcError(message.id, code, error instanceof Error ? error.message : String(error));
       }
     },
-    closePeerStreams() {
-      for (const handle of [...handles.values()]) handle.close();
-    },
+    closePeerStreams,
   };
 }
 
@@ -315,7 +322,11 @@ export class RelayHost {
     this.logger = new SafeLogger({ debug() {}, info: write("info"), warn: write("warn"), error: write("error") });
     this.connections = new ConnectionController(
       this.identities,
-      (_context, send) => createTunnelRouter({ port: this.options.port(), token: this.options.token }, send),
+      ({ connectionId }, send) => createTunnelRouter({
+        port: this.options.port(),
+        token: this.options.token,
+        onStall: () => { void this.connections.closeConnection(connectionId, "SLOW_CONSUMER").catch(() => undefined); },
+      }, send),
       this.logger,
     );
     // Stored tokens are all a restart needs; without them the relay stays up

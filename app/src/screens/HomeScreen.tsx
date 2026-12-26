@@ -1,21 +1,20 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, Text, TextInput, View, type FlatList } from "react-native";
 import Reanimated, { type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FORK_FEATURE, answerRequest, createSession, daemonFeatures, deleteSession, forkSession, knownFeatures } from "../api";
 import { ApprovalWidget } from "../components/ApprovalWidget";
-import { LiveDot, PulseDot } from "../components/brand";
+import { LiveDot, PulseDot, RunClockScope } from "../components/brand";
 import { ChatGlyph, ChevronDownGlyph, PinGlyph, CloseGlyph, ForkGlyph, PlusGlyph, SearchGlyph } from "../components/icons";
-import { PageBar, usePageScroll, usePageTop } from "../components/LargeTitle";
-import { GlassPanel, GlassPressable } from "../components/Glass";
+import { usePageScroll } from "../components/LargeTitle";
 import { Segmented } from "../components/controls";
-import { GlassTarget } from "../../modules/omp-glass/src";
 import { TAB_BAR_HEIGHT } from "../components/TabBar";
-import { SearchResults, SessionGroups, useMachineSessions, useSessionSearch, useTranscriptSync } from "../components/SessionList";
+import { HomeListItem, useMachineSessions, useSessionSearch, useTranscriptSync } from "../components/SessionList";
+import { homeRows, homeSessions, type HomeRow, type Segment } from "../homeRows.ts";
 import { displayName, machineLabel } from "../machines";
 import { Banner, Button, ConfirmSheet, Field, PressableScale, Sheet } from "../components/ui";
 import { reasonText, type Probe } from "../probe";
-import { attentionCount, folderOf, groupSessions } from "../sessionGroups";
+import { folderOf } from "../sessionGroups";
 import { noteSessions, togglePin, useSessionMarks } from "../sessionMarks";
 import { MONO, SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { dropTranscript } from "../transcripts";
@@ -25,14 +24,9 @@ import { t } from "../i18n/index.ts";
 import type { Machine, SessionSummary } from "../types";
 
 /** The home's segments: every session, what runs or waits, and the terminal's. */
-type Segment = "all" | "active" | "terminal";
 const SEGMENTS: readonly Segment[] = ["all", "active", "terminal"];
 
-function inSegment(session: SessionSummary, segment: Segment): boolean {
-  if (segment === "active") return session.status === "streaming" || (session.waiting ?? 0) > 0;
-  if (segment === "terminal") return session.origin === "omp";
-  return true;
-}
+const rowKey = (item: HomeRow) => item.key;
 
 interface Props {
   machine: Machine;
@@ -45,6 +39,8 @@ interface Props {
   onPickMachine: () => void;
   /** How many sessions wait for an answer, for the tab bar's badge. */
   onWaiting: (count: number) => void;
+  /** Pending sessions on other computers, above this computer's queue. */
+  otherWaiting?: ReactNode;
   onRetry: (machine: Machine) => void;
   /** Ask the home to open the New session sheet (from the switcher); a changing nonce opens it again. */
   newRequest: number;
@@ -58,15 +54,15 @@ interface Props {
 }
 
 /** The app's home: the sessions of the computer used last, grouped by what needs attention. */
-function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWaiting, onRetry, newRequest, active = true, under }: Props): ReactNode {
+function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWaiting, otherWaiting, onRetry, newRequest, active = true, under }: Props): ReactNode {
   // Memoized on its props: the language is read through t(), so subscribe to it here (the groups' titles too).
   const language = useLanguage();
   const styles = useStyles(createStyles);
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const page = usePageScroll(under);
-  const top = usePageTop();
-  const { sessions, loading, error, refresh, setSessions } = useMachineSessions(machine);
+  const list = useRef<FlatList<HomeRow>>(null);
+  const { sessions, loading, error, refresh, setSessions, live } = useMachineSessions(machine);
   useTranscriptSync(machine, sessions, refresh);
   const wasActive = useRef(active);
   useEffect(() => {
@@ -110,34 +106,29 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
 
   // Memory only: kept while the app runs, so a home rebuilt for another computer and back keeps the search.
   const [query, setQuery] = useDraft(draftKeys.search(machine.id), false);
+  const [searchOpen, setSearchOpen] = useState(query !== "");
   // Pinned, and when each was last looked at: what makes a session "done".
   const marks = useSessionMarks(machine.id);
   useEffect(() => {
     if (sessions !== undefined) void noteSessions(machine.id, sessions);
   }, [machine.id, sessions]);
   const [segment, setSegment] = useState<Segment>("all");
-  // Title and message text, asked of the computer; an older daemon leaves the local title filter below.
-  const search = useSessionSearch(machine, query);
-  const found = useMemo(() => (search.results ?? []).filter(({ session }) => inSegment(session, segment)), [search.results, segment]);
-  const groups = useMemo(
-    () => groupSessions((sessions ?? []).filter((session) => inSegment(session, segment)), Date.now(), query, marks),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `language` is read through t().
-    [sessions, segment, query, marks, language],
+  useEffect(() => {
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [segment, query]);
+  // Older or offline daemons keep the local title, directory and model filter.
+  const search = useSessionSearch(machine, error === null ? query : "");
+  const { refreshSearch } = search;
+  const home = useMemo(() => homeSessions(sessions ?? []), [sessions]);
+  const { expanded, running } = home;
+  const waiting = home.waiting.length;
+  const segmentCounts = { all: 0, active: running + waiting, terminal: home.terminal };
+  const { rows, hasMatches } = useMemo(
+    () => homeRows(home, segment, query, marks, search.remote ? search.results : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Group titles are translated through t().
+    [home, segment, query, marks, search.remote, search.results, language],
   );
-  const counts = useMemo(() => attentionCount(sessions ?? []), [sessions]);
-  const segmentCounts = useMemo(
-    () => ({ all: 0, active: (sessions ?? []).filter((item) => inSegment(item, "active")).length, terminal: (sessions ?? []).filter((item) => inSegment(item, "terminal")).length }),
-    [sessions],
-  );
-  /** Sessions whose waiting question the home can show as a widget, oldest question first. */
-  const asking = useMemo(
-    () =>
-      (sessions ?? [])
-        .filter((session): session is SessionSummary & { request: NonNullable<SessionSummary["request"]> } => session.request !== undefined)
-        .sort((a, b) => a.updatedAt - b.updatedAt),
-    [sessions],
-  );
-  useEffect(() => onWaiting(counts.waiting), [counts.waiting, onWaiting]);
+  useEffect(() => onWaiting(waiting), [waiting, onWaiting]);
   /** Directories sessions ran in, newest first: one tap starts a new session there. */
   const recent = useMemo(() => {
     const seen: string[] = [];
@@ -148,14 +139,12 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
     return seen;
   }, [sessions]);
 
-  const reachable = sessions !== undefined && error === null;
-  const down = probe?.state === "unreachable" && !reachable;
-  // The card names the computer; a second line appears only for state worth reading: why it is down, what runs.
-  const detail = down
-    ? t("home.unreachable", { reason: reasonText(probe.reason) })
-    : counts.running > 0
-      ? t("common.running", { count: counts.running })
-      : undefined;
+  const down = !live && (probe?.state === "unreachable" || error !== null);
+  const status = down
+    ? probe?.state === "unreachable" ? t("home.unreachable", { reason: reasonText(probe.reason) }) : t("machines.offline")
+    : t(live ? "home.online" : "chat.status.connecting");
+  const detail = !down && running > 0 ? `${status} · ${t("common.running", { count: running })}` : status;
+  const needsYou = waiting > 0 ? t("home.waitingCount", { count: waiting }) : undefined;
 
   const create = useCallback(async () => {
     setBusy(true);
@@ -206,12 +195,13 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
           dropTranscript(machine.id, session.id);
           clearDrafts(draftKeys.composer(machine.id, session.id));
           setSessions((current) => (current ?? []).filter((item) => item.id !== session.id));
+          refreshSearch();
         })
         .catch((cause: unknown) =>
           setCloseError(t("home.close.failed", { error: cause instanceof Error ? cause.message : String(cause) })),
         );
     },
-    [machine, setSessions],
+    [machine, refreshSearch, setSessions],
   );
 
   const openCreate = useCallback(() => {
@@ -224,79 +214,107 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
       await answerRequest(machine, session.id, id, value);
       setSessions((current) =>
         (current ?? []).map((item) =>
-          item.id === session.id ? { ...item, request: undefined, waiting: Math.max(0, (item.waiting ?? 1) - 1) } : item,
+          item.id === session.id && item.request?.id === id
+            ? { ...item, request: undefined, waiting: Math.max(0, (item.waiting ?? 1) - 1) }
+            : item,
         ),
       );
       void refresh(true);
+      refreshSearch();
     },
-    [machine, refresh, setSessions],
+    [machine, refresh, refreshSearch, setSessions],
   );
 
   const name = machineLabel(machine, machines);
 
+  const openSession = useCallback((session: SessionSummary, at?: number) => onOpen(machine, session, at), [machine, onOpen]);
+  const renderItem = useCallback(
+    ({ item }: { item: HomeRow }) => <HomeListItem item={item} marks={marks} onPress={openSession} onLongPress={longPress} />,
+    [marks, openSession, longPress],
+  );
+
+  // The queue remains visible even when there are no results or a search failed.
+  let footer: ReactNode = null;
+  if (search.remote && search.results === null) {
+    footer = (
+      <View style={styles.empty}>
+        {search.error !== null ? <Text style={styles.emptyBody}>{search.error}</Text> : <ActivityIndicator color={colors.fgFaint} />}
+      </View>
+    );
+  } else if (!search.remote && sessions === undefined) {
+    footer = error !== null ? (
+      <View style={styles.empty}>
+        <Text style={styles.emptyTitle}>{t("home.cantReach", { name: displayName(machine) })}</Text>
+        <Text style={styles.emptyBody}>{error}</Text>
+        <View style={styles.emptyAction}>
+          <Button label={t("common.tryAgain")} kind="plain" onPress={() => void refresh()} />
+        </View>
+      </View>
+    ) : (
+      <View style={styles.skeleton}>
+        {[0, 1, 2].map((index) => <View key={index} style={styles.skeletonRow} />)}
+      </View>
+    );
+  } else if (!hasMatches) {
+    footer = (
+      <View style={styles.empty}>
+        <View style={styles.emptyTile}><ChatGlyph size={22} color={colors.fgMuted} /></View>
+        <Text style={styles.emptyTitle}>{!search.remote && sessions?.length === 0 ? t("home.empty.title") : t("home.noMatch")}</Text>
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.root}>
-      <GlassTarget ref={page.target} style={styles.page}>
-      <Reanimated.ScrollView
-        {...page.props}
-        contentContainerStyle={[styles.content, { paddingTop: top, paddingBottom: TAB_BAR_HEIGHT + 88 + insets.bottom }]}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            refreshing={loading && sessions !== undefined}
-            onRefresh={() => {
-              onRetry(machine);
-              void refresh();
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={styles.toolbar}>
+        <View style={styles.topRow}>
+          <PressableScale
+            onPress={onPickMachine}
+            scale={0.98}
+            style={styles.machine}
+            accessibilityRole="button"
+            accessibilityLabel={t("home.machineA11y", { name, detail: [detail, needsYou].filter(Boolean).join(" · ") })}
+          >
+            <View style={styles.machineNameRow}>
+              <Text style={styles.machineName} numberOfLines={1}>{name}</Text>
+              <ChevronDownGlyph size={15} color={colors.fgFaint} />
+            </View>
+            <View style={styles.status}>
+              {down || live ? <LiveDot color={down ? colors.err : colors.sysGreen} size={7} /> : <PulseDot color={colors.warn} size={7} />}
+              <Text style={down ? styles.statusDown : styles.statusText} numberOfLines={1}>{detail}</Text>
+              {needsYou ? <Text style={styles.statusWait} numberOfLines={1}>· {needsYou}</Text> : null}
+            </View>
+          </PressableScale>
+          <PressableScale
+            accessibilityRole="button"
+            accessibilityLabel={searchOpen ? t("home.list.closeSearch") : t("sessions.search")}
+            accessibilityState={{ expanded: searchOpen }}
+            style={styles.iconButton}
+            pressedStyle={styles.iconPressed}
+            onPress={() => {
+              if (searchOpen) setQuery("");
+              setSearchOpen(!searchOpen);
             }}
-            tintColor={colors.fgFaint}
-            colors={[colors.accent]}
-            progressBackgroundColor={colors.overlay}
-            progressViewOffset={top}
-          />
-        }
-      >
-        {/* The computer, search and the choice of sessions scroll away with the list; the computer's name stays, small, on the page bar. */}
-      {/* The computer, centred over the list, its name over how it stands: tapping it switches computer. */}
-      <PressableScale
-        onPress={onPickMachine}
-        scale={0.96}
-        style={styles.machine}
-        accessibilityRole="button"
-        accessibilityLabel={t("home.machineA11y", { name, detail: detail ?? t(reachable ? "chat.status.live" : "chat.status.connecting") })}
-      >
-        <View style={styles.machineNameRow}>
-          <Text style={styles.machineName} numberOfLines={1}>
-            {name}
-          </Text>
-          <ChevronDownGlyph size={15} color={colors.fgFaint} />
+          >
+            {searchOpen ? <CloseGlyph size={17} color={colors.fg} /> : <SearchGlyph size={21} color={colors.fg} />}
+          </PressableScale>
+          <PressableScale
+            onPress={openCreate}
+            accessibilityRole="button"
+            accessibilityLabel={t("home.new")}
+            style={[styles.iconButton, styles.createButton]}
+            pressedStyle={styles.pressed}
+          >
+            <PlusGlyph size={21} color={colors.fg} />
+          </PressableScale>
         </View>
-        <View style={styles.status}>
-          {down ? (
-            <LiveDot color={colors.err} size={7} />
-          ) : reachable ? (
-            <LiveDot color={colors.sysGreen} size={7} />
-          ) : (
-            <PulseDot color={colors.warn} size={7} />
-          )}
-          <Text style={down ? styles.statusDown : styles.statusText} numberOfLines={1}>
-            {down ? detail : t(reachable ? "home.online" : "chat.status.connecting")}
-            {!down && counts.running > 0 ? ` · ${t("common.running", { count: counts.running })}` : ""}
-          </Text>
-          {!down && counts.waiting > 0 ? (
-            <Text style={styles.statusWait} numberOfLines={1}>
-              · {t("home.waitingCount", { count: counts.waiting })}
-            </Text>
-          ) : null}
-        </View>
-      </PressableScale>
-      {/* Search has its own row, the full width: it is how the list is found, not one of its filters. */}
-      <View style={styles.barRow}>
-        <View style={styles.searchField}>
-          <View style={styles.searchInner}>
+        {searchOpen ? (
+          <View style={styles.searchField}>
             <SearchGlyph size={16} color={colors.fgFaint} />
             <TextInput
               value={query}
               onChangeText={setQuery}
+              accessibilityLabel={t("sessions.search")}
               placeholder={t("sessions.search")}
               placeholderTextColor={colors.fgFaint}
               selectionColor={colors.ring}
@@ -304,98 +322,76 @@ function HomeScreenImpl({ machine, machines, probe, onOpen, onPickMachine, onWai
               style={styles.searchInput}
               returnKeyType="search"
               autoCorrect={false}
+              autoCapitalize="none"
+              autoFocus={query === ""}
             />
             {query !== "" ? (
               <Pressable onPress={() => setQuery("")} hitSlop={10} accessibilityRole="button" accessibilityLabel={t("sessions.clearSearch")}>
-                <View style={styles.clear}>
-                  <CloseGlyph size={10} color={colors.bg} />
-                </View>
+                <View style={styles.clear}><CloseGlyph size={10} color={colors.bg} /></View>
               </Pressable>
             ) : null}
           </View>
-        </View>
-      </View>
-      <View style={[styles.barRow, styles.segmentRow]}>
+        ) : null}
         <Segmented
           options={SEGMENTS.map((key) => ({ key, label: `${t(`home.segment.${key}`)}${segmentCounts[key] > 0 ? ` ${segmentCounts[key]}` : ""}` }))}
           value={segment}
           onChange={setSegment}
-          style={styles.segmented}
         />
       </View>
-        {asking.map((session) => (
-          <ApprovalWidget
-            key={`${session.id}:${session.request.id}`}
-            session={session}
-            onView={() => onOpen(machine, session)}
-            onAnswer={(value) => answer(session, session.request.id, value)}
-          />
-        ))}
 
-        {closeError !== null ? (
-          <View style={styles.bannerWrap}>
-            <Banner text={closeError} onPress={() => setCloseError(null)} />
-          </View>
-        ) : null}
-
-        {error !== null && sessions !== undefined ? (
-          <View style={styles.bannerWrap}>
-            <Banner text={t("home.stale", { error })} action={{ label: t("common.retry"), onPress: () => void refresh() }} />
-          </View>
-        ) : null}
-
-        {search.remote ? (
-          search.results === null ? (
-            <View style={styles.empty}>
-              {search.error !== null ? <Text style={styles.emptyBody}>{search.error}</Text> : <ActivityIndicator color={colors.fgFaint} />}
-            </View>
-          ) : found.length === 0 ? (
-            <View style={styles.empty}>
-              <Text style={styles.emptyTitle}>{t("home.noMatch")}</Text>
-            </View>
-          ) : (
-            <View style={styles.results}>
-              <SearchResults results={found} onPress={(session, at) => onOpen(machine, session, at)} />
-            </View>
-          )
-        ) : sessions === undefined ? (
-          error !== null ? (
-            <View style={styles.empty}>
-              <Text style={styles.emptyTitle}>{t("home.cantReach", { name: displayName(machine) })}</Text>
-              <Text style={styles.emptyBody}>{error}</Text>
-              <View style={styles.emptyAction}>
-                <Button label={t("common.tryAgain")} kind="plain" onPress={() => void refresh()} />
-              </View>
-            </View>
-          ) : (
-            <View style={styles.skeleton}>
-              {[0, 1, 2].map((index) => (
-                <View key={index} style={styles.skeletonRow} />
-              ))}
-            </View>
-          )
-        ) : groups.length === 0 ? (
-          <View style={styles.empty}>
-            <View style={styles.emptyTile}>
-              <ChatGlyph size={22} color={colors.fgMuted} />
-            </View>
-            <Text style={styles.emptyTitle}>{sessions.length === 0 ? t("home.empty.title") : t("home.noMatch")}</Text>
-          </View>
-        ) : (
-          <SessionGroups groups={groups} marks={marks} onPress={(session) => onOpen(machine, session)} onLongPress={longPress} />
-        )}
-      </Reanimated.ScrollView>
-      </GlassTarget>
-      <PageBar y={page.y} target={page.target} title={name} />
-      {/* New session: a capsule of the tab bar's glass, over the page, saying what it does. */}
-      <GlassPressable radius={22} onPress={openCreate} label={t("home.new")} style={[styles.fab, { bottom: TAB_BAR_HEIGHT + 16 + insets.bottom }]}>
-        <GlassPanel target={page.target} radius={22}>
-          <View style={styles.fabBody}>
-            <PlusGlyph size={18} color={colors.fg} />
-            <Text style={styles.fabText}>{t("home.new")}</Text>
-          </View>
-        </GlassPanel>
-      </GlassPressable>
+      <RunClockScope>
+        <Reanimated.FlatList
+          {...page.props}
+          ref={list}
+          data={rows}
+          keyExtractor={rowKey}
+          renderItem={renderItem}
+          windowSize={7}
+          initialNumToRender={12}
+          contentContainerStyle={[styles.content, { paddingBottom: TAB_BAR_HEIGHT + 16 + insets.bottom }]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          refreshControl={
+            <RefreshControl
+              refreshing={loading && sessions !== undefined}
+              onRefresh={() => {
+                onRetry(machine);
+                void refresh();
+                refreshSearch();
+              }}
+              tintColor={colors.fgFaint}
+              colors={[colors.accent]}
+              progressBackgroundColor={colors.overlay}
+            />
+          }
+          ListHeaderComponent={
+            <>
+              {closeError !== null ? (
+                <View style={styles.bannerWrap}>
+                  <Banner text={closeError} onPress={() => setCloseError(null)} />
+                </View>
+              ) : null}
+              {error !== null && sessions !== undefined ? (
+                <View style={styles.bannerWrap}>
+                  <Banner text={t("home.stale", { error })} action={{ label: t("common.retry"), onPress: () => void refresh() }} />
+                </View>
+              ) : null}
+              {otherWaiting}
+              {expanded !== undefined ? (
+                <ApprovalWidget
+                  key={`${expanded.id}:${expanded.request.id}`}
+                  session={expanded}
+                  pinned={marks.pinned.has(expanded.id)}
+                  onLongPress={() => longPress(expanded)}
+                  onView={() => openSession(expanded)}
+                  onAnswer={(value) => answer(expanded, expanded.request.id, value)}
+                />
+              ) : null}
+            </>
+          }
+          ListFooterComponent={footer}
+        />
+      </RunClockScope>
 
       <Sheet visible={creating} title={t("home.new")} onClose={() => setCreating(false)}>
         <Field label={t("home.newSheet.cwd")} value={cwd} onChangeText={setCwd} placeholder={machine.cwd} />
@@ -485,27 +481,24 @@ function createStyles(c: Palette) {
   const status = { flexShrink: 1, fontFamily: SANS, fontSize: 13, lineHeight: 17, color: c.fgMuted } as const;
   return {
     root: { flex: 1, backgroundColor: c.bg },
-    page: { flex: 1 },
+    toolbar: { width: "100%", maxWidth: 640, alignSelf: "center", paddingHorizontal: 16, paddingTop: 5, paddingBottom: 9, gap: 9 },
     content: { width: "100%", maxWidth: 640, alignSelf: "center" },
     pressed: { opacity: 0.6 },
-    // The computer, centred: its name over one line of how it stands.
-    machine: { minHeight: 60, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, maxWidth: "84%", alignSelf: "center", marginTop: -10 },
+    topRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+    machine: { flex: 1, minWidth: 0, minHeight: 50, justifyContent: "center", alignItems: "flex-start", paddingLeft: 3 },
     machineNameRow: { flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" },
-    machineName: { flexShrink: 1, fontFamily: SANS, fontSize: 20, lineHeight: 26, fontWeight: "600", letterSpacing: -0.45, color: c.fg },
-    barRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10, paddingHorizontal: 16 },
-    // The segments sit a little above the first group, as a section switch above a list.
-    segmentRow: { marginBottom: 16 },
-    segmented: { flex: 1 },
-    searchField: { flex: 1, height: 40, borderRadius: radius.pill, backgroundColor: c.search },
-    searchInner: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14 },
-    status: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, marginTop: 3 },
+    machineName: { flexShrink: 1, fontFamily: SANS, fontSize: 22, lineHeight: 27, fontWeight: "600", letterSpacing: -0.5, color: c.fg },
+    iconButton: { width: 44, height: 44, borderRadius: 22, justifyContent: "center", alignItems: "center" },
+    iconPressed: { backgroundColor: c.selected },
+    createButton: { backgroundColor: c.group, boxShadow: c.knobShadow, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder },
+    searchField: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, height: 40, borderRadius: radius.pill, backgroundColor: c.search },
+    status: { flexDirection: "row", alignSelf: "stretch", alignItems: "center", gap: 6, marginTop: 3 },
     statusText: status,
     statusDown: { ...status, color: c.err },
-    statusWait: { ...status, flexShrink: 0, color: c.warn },
+    statusWait: { ...status, flexShrink: 0, maxWidth: "52%", color: c.warn },
     searchInput: { flex: 1, height: 36, paddingVertical: 0, fontFamily: SANS, fontSize: 15, color: c.fg },
     clear: { width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: c.fgFaint },
     bannerWrap: { marginBottom: 12, marginHorizontal: 16, borderRadius: radius.md, overflow: "hidden" },
-    results: { marginHorizontal: 16, borderRadius: 14, overflow: "hidden", backgroundColor: c.group },
     skeleton: { marginTop: 24, marginHorizontal: 16, gap: 1, borderRadius: 14, overflow: "hidden" },
     skeletonRow: { height: 64, backgroundColor: c.group, opacity: 0.6 },
     empty: { alignItems: "center", paddingHorizontal: 36, paddingTop: 56 },
@@ -519,9 +512,6 @@ function createStyles(c: Palette) {
     recentText: chipText,
     recentTextOn: { ...chipText, color: c.fg },
     error: { fontFamily: MONO, fontSize: 12, lineHeight: 17, color: c.err, marginHorizontal: 2 },
-    fab: { position: "absolute", right: 16 },
-    fabBody: { flexDirection: "row", alignItems: "center", gap: 6, height: 44, paddingLeft: 14, paddingRight: 17 },
-    fabText: { fontFamily: SANS, fontSize: 14, lineHeight: 18, fontWeight: "500", color: c.fg },
     actionsBody: { fontFamily: SANS, fontSize: 14, lineHeight: 20, color: c.fgMuted, marginTop: -4 },
   } as const;
 }
