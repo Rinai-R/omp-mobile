@@ -1,14 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { t } from "../i18n/index.ts";
-import { requestSubject } from "../homeRows.ts";
-import { TOOL_APPROVAL_PREFIX } from "../ompText";
-import { age, folderOf } from "../sessionGroups";
+import { approvalText, TOOL_APPROVAL_PREFIX } from "../ompText";
+import { age } from "../sessionGroups";
 import { MONO, SANS, useColors, useStyles, type Palette } from "../theme";
 import type { SessionSummary } from "../types";
 import { BrandMark, GradientFill, Spinner } from "./brand";
-import { PinGlyph } from "./icons";
 import { PressableScale } from "./ui";
+
 
 type Request = NonNullable<SessionSummary["request"]>;
 type Answer = { value?: string; confirmed?: boolean };
@@ -30,20 +29,24 @@ function isToolApproval(request: Request): boolean {
   return request.method === "select" && typeof request.title === "string" && request.title.startsWith(TOOL_APPROVAL_PREFIX);
 }
 
+/** What the card says the question is about: the tool and its first detail (`bash · ls -la`), or the question itself. */
+function subjectOf(request: Request): string {
+  const text = approvalText(request.title, request.message);
+  const first = text.details[0]?.value.replace(/\s+/g, " ");
+  if (text.tool === undefined) return [text.heading, first].filter(Boolean).join(" · ");
+  return first === undefined ? text.tool : `${text.tool} · ${first}`;
+}
+
 /**
  * A session waiting for the user, as a widget on the home: what
  * asks, the session, the command, and View / Allow. Allow answers in place.
  */
 export function ApprovalWidget({
   session,
-  pinned,
-  onLongPress,
   onView,
   onAnswer,
 }: {
   session: SessionSummary & { request: Request };
-  pinned: boolean;
-  onLongPress: () => void;
   onView: () => void;
   onAnswer: (answer: Answer) => Promise<void>;
 }): ReactNode {
@@ -53,32 +56,24 @@ export function ApprovalWidget({
   const [error, setError] = useState<string | null>(null);
   const answer = quickAnswer(session.request);
   const tool = isToolApproval(session.request);
-  const subject = requestSubject(session.request);
-  const folder = folderOf(session.cwd);
-  const when = age(session.updatedAt);
-  const kind = tool ? t("home.widget.title") : t("home.widget.question");
   return (
     <View style={styles.widget}>
-      <GradientFill colors={[c.widgetA, c.widgetB, c.widgetC]} radius={18} />
-      <PressableScale
-        onPress={onView}
-        onLongPress={onLongPress}
-        scale={0.985}
-        accessibilityRole="button"
-        accessibilityLabel={[kind, session.title, subject, folder, when, pinned ? t("session.pinned") : undefined].filter(Boolean).join(" · ")}
-      >
-        <View style={styles.head}>
-          <View style={styles.appIcon}>
-            <BrandMark size={13} />
-          </View>
-          <Text style={styles.kind} numberOfLines={1}>{kind}</Text>
-          {pinned ? <PinGlyph size={13} color={c.fgMuted} /> : null}
-          <Text style={styles.folder} numberOfLines={1}>{folder}</Text>
-          <Text style={styles.when}>{when}</Text>
+      <GradientFill colors={[c.widgetA, c.widgetB, c.widgetC]} radius={24} />
+      <View style={styles.head}>
+        <View style={styles.appIcon}>
+          <BrandMark size={13} />
         </View>
-        <Text style={styles.title} numberOfLines={1}>{session.title}</Text>
-        <Text style={styles.subject} numberOfLines={2}>{subject}</Text>
-      </PressableScale>
+        <Text style={styles.kind} numberOfLines={1}>
+          {tool ? t("home.widget.title") : t("home.widget.question")}
+        </Text>
+        <Text style={styles.when}>{age(session.updatedAt)}</Text>
+      </View>
+      <Text style={styles.title} numberOfLines={2}>
+        {session.title}
+      </Text>
+      <Text style={styles.subject} numberOfLines={2}>
+        {subjectOf(session.request)}
+      </Text>
       {error !== null ? <Text style={styles.error}>{error}</Text> : null}
       <View style={styles.actions}>
         <PressableScale
@@ -117,22 +112,21 @@ function createStyles(c: Palette) {
   return {
     widget: {
       marginHorizontal: 16,
-      marginBottom: 8,
-      padding: 12,
-      borderRadius: 18,
+      marginBottom: 14,
+      padding: 16,
+      borderRadius: 24,
       overflow: "hidden",
       borderWidth: 0.5,
       borderColor: c.dark ? "#ffffff2a" : "#0000000f",
     },
     head: { flexDirection: "row", alignItems: "center", gap: 8 },
     appIcon: { width: 22, height: 22, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: c.dark ? "#000000" : "#ffffff" },
-    kind: { flex: 1, fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "600", color: c.dark ? c.sysYellow : c.fgMuted },
-    folder: { maxWidth: "30%", fontFamily: SANS, fontSize: 12, color: c.fgMuted },
+    kind: { flex: 1, fontFamily: SANS, fontSize: 13, lineHeight: 18, fontWeight: "600", color: c.sysYellow },
     when: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.dark ? "#c7c7cc" : c.fgFaint },
-    title: { fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "600", letterSpacing: -0.3, color: strong, marginTop: 6, marginBottom: 2 },
+    title: { fontFamily: SANS, fontSize: 18, lineHeight: 23, fontWeight: "600", letterSpacing: -0.4, color: strong, marginTop: 10, marginBottom: 4 },
     subject: { fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: c.dark ? "#c7c7cc" : c.fgMuted },
     error: { fontFamily: MONO, fontSize: 12, lineHeight: 17, color: c.sysRed, marginTop: 8 },
-    actions: { flexDirection: "row", gap: 10, marginTop: 10 },
+    actions: { flexDirection: "row", gap: 10, marginTop: 14 },
     action: { ...action, backgroundColor: c.widgetButton },
     actionText: { fontFamily: SANS, fontSize: 15, lineHeight: 20, fontWeight: "600", color: strong },
     allow: { ...action, backgroundColor: c.fab },

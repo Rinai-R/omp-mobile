@@ -8,8 +8,8 @@ import { GlassTarget } from "../../modules/omp-glass/src";
 import { TAB_BAR_HEIGHT } from "../components/TabBar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MachineSheet } from "../components/MachineSheet";
-import { Button, ConfirmSheet, EmptyState, Group, IconButton, PressableScale, Row, SectionHeader, StateDot } from "../components/ui";
-import { agoText, dotOf, summaryOf, type Probe } from "../probe";
+import { Button, ConfirmSheet, EmptyState, Group, IconButton, PressableScale, Row, StateDot } from "../components/ui";
+import { summaryOf, type Probe } from "../probe";
 import { SANS, radius, useColors, useStyles, type Palette } from "../theme";
 import { displayName, machineLabel } from "../machines";
 import type { Machine } from "../types";
@@ -36,6 +36,8 @@ interface Props {
   onAddRequestHandled: () => void;
   /** Open its sessions (the Sessions tab, or the first home while no computer is a tab yet). */
   onOpen: (machine: Machine) => void;
+  /** Make it the computer the Sessions tab shows, staying on this page. */
+  onSelect: (machine: Machine) => void;
   onRemove: (machine: Machine) => void;
   onRename: (machine: Machine, label: string | undefined) => void;
   onSettings: () => void;
@@ -57,6 +59,7 @@ function MachinesScreenImpl({
   addRequest,
   onAddRequestHandled,
   onOpen,
+  onSelect,
   onRemove,
   onRename,
   onSettings,
@@ -96,56 +99,8 @@ function MachinesScreenImpl({
 
   // "seen 5 min ago" is recomputed on each render; each probe round re-renders the list.
   const now = Date.now();
-  const groups = { online: [] as Machine[], checking: [] as Machine[], down: [] as Machine[] };
-  for (const machine of machines) groups[dotOf(probes.get(machine.id))].push(machine);
-  const section = (title: string, items: Machine[]) => {
-    if (!items.length) return null;
-    return (
-      <>
-        <SectionHeader title={title} meta={String(items.length)} />
-        <Group>
-          {items.map((machine, index) => {
-            const probe = probes.get(machine.id);
-            const summary = summaryOf(probe, machine.lastSeen, now, machine);
-            const chosen = machine.id === currentId;
-            const pending = probe?.state === "online" && (chosen || machine.relay?.account === undefined) ? probe.waiting.length : 0;
-            const checked = probe?.state === "online" && machine.lastSeen ? t("machines.checked", { ago: agoText(machine.lastSeen, now) }) : undefined;
-            const label = machineLabel(machine, machines);
-            const detail = [summary.text, machine.relay?.account, checked].filter(Boolean).join(" · ");
-            return (
-              <Row
-                key={machine.id}
-                title={label}
-                dim={summary.dot === "down"}
-                detail={
-                  <View style={styles.state}>
-                    <StateDot dot={summary.dot} />
-                    <Text style={styles.detail} numberOfLines={2}>{detail}</Text>
-                  </View>
-                }
-                leading={<ComputerGlyph size={20} color={summary.dot === "down" ? colors.fgFaint : colors.fg} />}
-                trailing={
-                  <View style={styles.trailing}>
-                    {pending > 0 ? <Text style={styles.badge}>{pending}</Text> : null}
-                    {chosen ? <CheckGlyph size={18} color={colors.accentV} /> : null}
-                    <IconButton onPress={() => setSheet(machine)} label={t("machines.details", { name: label })}>
-                      <MoreGlyph size={18} color={colors.fgMuted} />
-                    </IconButton>
-                  </View>
-                }
-                chevron={false}
-                selected={tabbed ? chosen : undefined}
-                last={index === items.length - 1}
-                onPress={() => onOpen(machine)}
-                onLongPress={() => setSheet(machine)}
-                accessibilityLabel={[label, detail, pending > 0 && t("machines.waiting", { count: pending })].filter(Boolean).join(", ")}
-              />
-            );
-          })}
-        </Group>
-      </>
-    );
-  };
+  // The computer in use is the one ticked; without one (none opened yet) none is.
+  const current = machines.find((machine) => machine.id === currentId);
 
   return (
     <View style={styles.root}>
@@ -182,10 +137,46 @@ function MachinesScreenImpl({
           />
         ) : (
           <>
-            <View style={styles.bleed}><LargeTitle y={page.y} title={t("machines.title")} /></View>
-            {section(t("machines.online"), groups.online)}
-            {section(t("machines.checking"), groups.checking)}
-            {section(t("machines.offline"), groups.down)}
+            <LargeTitle y={page.y} title={t("machines.title")} />
+            {/* Every computer, one list: a tap makes it the one the Sessions tab shows, ticked, and stays here; its details open from the end of its row or a long press. */}
+            <Group>
+              {machines.map((machine, index) => {
+                const summary = summaryOf(probes.get(machine.id), machine.lastSeen, now, machine);
+                const chosen = machine.id === current?.id;
+                return (
+                  <Row
+                    key={machine.id}
+                    title={machineLabel(machine, machines)}
+                    dim={summary.dot === "down"}
+                    detail={
+                      <View style={styles.state}>
+                        <StateDot dot={summary.dot} />
+                        <Text style={styles.detail} numberOfLines={1}>
+                          {[summary.text, machine.relay?.account].filter(Boolean).join(" · ")}
+                        </Text>
+                      </View>
+                    }
+                    leading={<ComputerGlyph size={20} color={summary.dot === "down" ? colors.fgFaint : colors.fg} />}
+                    trailing={
+                      <View style={styles.trailing}>
+                        {chosen ? <CheckGlyph size={18} color={colors.accentV} /> : null}
+                        <IconButton onPress={() => setSheet(machine)} label={t("machines.details", { name: machineLabel(machine, machines) })}>
+                          <MoreGlyph size={18} color={colors.fgMuted} />
+                        </IconButton>
+                      </View>
+                    }
+                    chevron={false}
+                    selected={tabbed ? chosen : undefined}
+                    last={index === machines.length - 1}
+                    onPress={() => (tabbed ? onSelect(machine) : onOpen(machine))}
+                    onLongPress={() => setSheet(machine)}
+                    accessibilityLabel={[t("common.pair", { label: displayName(machine), value: summary.text }), machine.relay?.account]
+                      .filter(Boolean)
+                      .join(", ")}
+                  />
+                );
+              })}
+            </Group>
             {tabbed ? <Text style={styles.hint}>{t("machines.hint")}</Text> : null}
             <PressableScale onPress={openAdd} style={styles.add} accessibilityRole="button" accessibilityLabel={t("machines.add")}>
               <PlusGlyph size={18} color={colors.fg} />
@@ -262,11 +253,9 @@ function createStyles(c: Palette) {
     root: { flex: 1, backgroundColor: c.bg },
     page: { flex: 1 },
     content: { width: "100%", maxWidth: 600, alignSelf: "center", paddingHorizontal: 16 },
-    bleed: { marginHorizontal: -16 },
     emptyContent: { flexGrow: 1 },
     emptyActions: { gap: 10 },
     trailing: { flexDirection: "row", alignItems: "center", gap: 2, marginRight: -8 },
-    badge: { fontFamily: SANS, fontSize: 12, fontWeight: "600", lineHeight: 20, textAlign: "center", minWidth: 20, paddingHorizontal: 5, borderRadius: 10, color: "#fff", backgroundColor: c.badge },
     hint: { fontFamily: SANS, fontSize: 12.5, lineHeight: 17, color: c.fgFaint, marginTop: 8, marginHorizontal: 4 },
     add: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 44, marginTop: 16, borderRadius: radius.pill, backgroundColor: c.search },
     addText: { fontFamily: SANS, fontSize: 14, lineHeight: 18, fontWeight: "500", color: c.fg },

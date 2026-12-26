@@ -56,14 +56,6 @@ Install the APK from the [releases page](https://github.com/Rinai-R/omp-mobile/r
 - **With an account (recommended):** sign in with GitHub, Google or Zhihu (or email and password) on the public [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) relay. The sheet lists the account's computers; **Add a new computer** shows a one-time code (`ABCD-EFGH`, ten minutes, one use). On the computer, run `/mobile login ABCD-EFGH` in OMP, or `omp-mobile relay login ABCD-EFGH` in a terminal: the computer joins the account with no password of its own (the relay is turned on if the daemon ran without it), and the phone adds it by itself.
 - **Other ways:** **Scan to pair** the QR code the computer shows, **Direct address** for a Tailscale or LAN address and token (a pairing link can be pasted there too), or **Self-hosted relay** for your own server.
 
-#### Sessions and automations
-
-Tap a computer to open its sessions. Use the buttons beside its name to search or start a session. The Sessions badge counts waiting sessions. Requests on other directly reachable or anonymously paired computers link to their chats. Account-based relay pairing exposes only presence for unselected computers.
-
-With the app and daemon on v0.10.0 or later, open **Automations** on the selected computer. Enter a prompt and working directory, choose a future time on the phone's clock, then review and confirm. Each run opens a new OMP session with the computer's usual tool approval policy and may consume paid model credits. Check the result by opening the session from the task.
-
-The daemon saves schedules beside its session registry. It can run them while the phone is disconnected. Keep the computer awake and the daemon running. It skips missed runs and avoids overlapping runs of the same task. Repeats use fixed intervals of one hour, 24 hours or seven days, so local time can shift with daylight saving time. Pause repeats or remove a schedule to prevent future runs. Removing a schedule leaves existing sessions intact.
-
 #### Sessions in herdr
 
 When the computer runs herdr-core terminals (`hc`), a session whose omp runs in one opens on the phone through herdr instead of being taken over: the omp stays in its terminal, the phone types into it once your own draft there is sent or cleared, Stop interrupts it, and its tool approvals and questions show their dialog box with keys that go in only while that dialog is still up. Messages arrive whole as omp writes them. `omp-mobile --herdr off` turns it off; `--herdr on` refuses to fall back to a takeover while herdr is down.

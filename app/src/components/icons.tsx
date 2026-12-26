@@ -110,14 +110,6 @@ export function ComputerGlyph({ size = 20, color, filled = false }: GlyphProps &
   );
 }
 
-export function AutomationGlyph({ size = 22, color, filled = false }: GlyphProps & { filled?: boolean }): ReactNode {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path d="M13.75 2 4 13h7l-1 9 10-11h-7Z" stroke={color} fill={filled ? color : "none"} {...STROKE} />
-    </Svg>
-  );
-}
-
 export function ChatGlyph({ size = 20, color, filled = false }: GlyphProps & { filled?: boolean }): ReactNode {
   return (
     <Svg width={size} height={size} viewBox="0 0 20 20" fill="none">

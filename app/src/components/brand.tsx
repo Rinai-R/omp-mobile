@@ -147,132 +147,23 @@ export function GradientDot({ size = 8, pulse = true }: { size?: number; pulse?:
   );
 }
 
-/** One sweep of the running mark's light across its word, then a rest before the next. */
-const RUN_SWEEP_MS = 1_400;
-const RUN_REST_MS = 1_000;
-/** The light's width, as a share of the word. */
-const RUN_BEAM = 0.42;
-
-/**
- * One clock for every running mark in a list: they sweep together, and a
- * long list of running sessions costs one animation, not one per row.
- * Undefined: each mark runs its own.
- */
-const RunClock = createContext<SharedValue<number> | undefined>(undefined);
-
-/** A 0 → 1 sweep that repeats with a rest, on the UI thread; still under reduced motion or off screen. */
-function useRunSweep(): SharedValue<number> {
-  const value = useSharedValue(0);
-  const reduced = useReducedMotion();
-  const on = useContext(MotionOn);
-  useEffect(() => {
-    if (reduced || !on) {
-      cancelAnimation(value);
-      value.set(0);
-      return undefined;
-    }
-    value.set(
-      withRepeat(
-        withSequence(
-          withTiming(0, { duration: 0 }),
-          withTiming(1, { duration: RUN_SWEEP_MS, easing: REasing.bezier(0.45, 0, 0.2, 1) }),
-          withDelay(RUN_REST_MS, withTiming(1, { duration: 0 })),
-        ),
-        -1,
-      ),
-    );
-    return () => cancelAnimation(value);
-  }, [on, reduced, value]);
-  return value;
-}
-
-/** Shares one sweep with the running marks inside it. */
-export function RunClockScope({ children }: { children: ReactNode }): ReactNode {
-  const value = useRunSweep();
-  return <RunClock.Provider value={value}>{children}</RunClock.Provider>;
-}
-
-function OwnRunClock({ children }: { children: (clock: SharedValue<number>) => ReactNode }): ReactNode {
-  return children(useRunSweep());
-}
-
-/**
- * "Running" at the head of a session's second line: the aurora dot and word,
- * the word coloured glyph by glyph along the gradient. A light sweeps across
- * the word and the dot sends out a soft ring: the one state in the list that
- * moves. Only transform and opacity animate (the light is a white copy of the
- * word seen through a window that slides one way while the copy slides the
- * other), on the UI thread. Under reduced motion it is still.
- */
+/** Keep the label and dot in normal flow, without a moving clip inside the session row. */
 export function RunningMark({ label, style }: { label: string; style: TextStyle }): ReactNode {
-  const shared = useContext(RunClock);
-  if (shared !== undefined) return <RunningMarkBody label={label} style={style} clock={shared} />;
-  return <OwnRunClock>{(clock) => <RunningMarkBody label={label} style={style} clock={clock} />}</OwnRunClock>;
-}
-
-function RunningMarkBody({ label, style, clock }: { label: string; style: TextStyle; clock: SharedValue<number> }): ReactNode {
   const c = useColors();
-  const reduced = useReducedMotion();
-  const on = useContext(MotionOn);
-  const still = reduced || !on;
   const colors = useMemo(() => glyphColors(label, [c.accentA, c.accentV, c.accentB]), [label, c.accentA, c.accentV, c.accentB]);
-  const glyphs = Array.from(label);
-  const width = useSharedValue(0);
-  const beam = useAnimatedStyle(() => {
-    const w = width.get();
-    const x = -w * RUN_BEAM + clock.get() * w * (1 + RUN_BEAM);
-    return { width: w * RUN_BEAM, transform: [{ translateX: x }] };
-  });
-  const copy = useAnimatedStyle(() => {
-    const w = width.get();
-    const x = -w * RUN_BEAM + clock.get() * w * (1 + RUN_BEAM);
-    return { width: w, transform: [{ translateX: -x }] };
-  });
-  const ring = useAnimatedStyle(() => {
-    const p = clock.get();
-    return { opacity: 0.5 * (1 - p), transform: [{ scale: 1 + p * 1.6 }] };
-  });
-  const word = (
-    <Text style={style} numberOfLines={1}>
-      {glyphs.map((glyph, index) => (
-        <Text key={index} style={{ color: colors[index] }}>
-          {glyph}
-        </Text>
-      ))}
-    </Text>
-  );
   return (
     <View style={runStyles.mark} accessible accessibilityLabel={label}>
-      <View style={runStyles.dotBox}>
-        {still ? null : <Reanimated.View style={[runStyles.ring, { backgroundColor: c.accentV }, ring]} />}
-        <GradientDot size={7} pulse={false} />
-      </View>
-      <View
-        importantForAccessibility="no-hide-descendants"
-        onLayout={(event) => width.set(event.nativeEvent.layout.width)}
-      >
-        {word}
-        {still ? null : (
-          <Reanimated.View style={[runStyles.beam, beam]} pointerEvents="none">
-            <Reanimated.View style={[runStyles.copy, copy]}>
-              <Text style={[style, runStyles.light]} numberOfLines={1}>
-                {label}
-              </Text>
-            </Reanimated.View>
-          </Reanimated.View>
-        )}
-      </View>
+      <View style={[runStyles.dot, { backgroundColor: c.accentV }]} />
+      <Text style={style} numberOfLines={1}>
+        {Array.from(label, (glyph, index) => <Text key={index} style={{ color: colors[index] }}>{glyph}</Text>)}
+      </Text>
     </View>
   );
 }
 
 const runStyles = StyleSheet.create({
   mark: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 },
-  dotBox: { width: 7, height: 7, alignItems: "center", justifyContent: "center" },
-  ring: { position: "absolute", width: 7, height: 7, borderRadius: 3.5 },
-  beam: { position: "absolute", top: 0, bottom: 0, left: 0, overflow: "hidden" },
-  copy: { position: "absolute", top: 0, bottom: 0, left: 0 },
-  light: { color: "#ffffff", opacity: 0.7 },
+  dot: { width: 7, height: 7, borderRadius: 3.5 },
 });
 
 /** A solid status dot; `ping` sends a fading ring out of it, like my.omp.sh's live dot. */

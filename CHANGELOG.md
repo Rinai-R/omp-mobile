@@ -4,6 +4,18 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.10.1
+
+- Restore the three original tabs, always-visible search, floating New session button, per-computer approvals and computer selection behavior from v0.9.6.
+- Restore the previous list renderer and draw running status without an animated clip to address blank active rows on Android. Chat rendering and transfer improvements remain.
+- Remove Automations from the app and daemon. Upgrade and restart the daemon too. A 0.10.0 daemon can still run existing schedules. The updated daemon leaves schedule files on disk and does not run them.
+
+### 中文
+
+- 恢复 v0.9.6 的三个标签页、常驻搜索框、悬浮新建按钮、当前电脑的审批卡片和电脑选择方式。
+- 针对 Android 运行中会话显示空白，恢复原列表渲染方式，运行状态改为静态显示。保留聊天渲染和传输优化。
+- 移除手机和 daemon 的自动化功能。请同时更新并重启电脑端，旧版 0.10.0 daemon 仍可能运行已有计划。新版保留计划文件，不再执行。
+
 ## v0.10.0
 
 - Sessions now shows recent message previews and a compact approval queue. Tap the search or plus button beside the computer name. The list renders rows as you scroll.
