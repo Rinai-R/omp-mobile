@@ -33,6 +33,8 @@ export interface RelayLink {
 export interface SessionSummary {
   id: string;
   title: string;
+  /** Most recent visible message, when the daemon has one without reopening the session. */
+  preview?: string;
   cwd: string;
   status: "idle" | "streaming";
   model?: string;

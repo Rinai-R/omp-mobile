@@ -62,8 +62,8 @@ export function ScrollEdge({
 }
 
 interface GlassPanelProps extends ViewProps {
-  /** What the surface floats over: a `GlassTarget` beside it, never around it. */
-  target: RefObject<View | null>;
+  /** Without a target, float on an opaque surface without replaying the scrolling content. */
+  target?: RefObject<View | null>;
   radius: number;
   /** Content run on under the surface (px), on the UI thread: its shadow deepens with it. */
   under?: SharedValue<number>;
@@ -92,7 +92,22 @@ export function bend(look: Omit<GlassLook, "rimColor">, radius: number): Omit<Gl
  * old-fashioned button). Children are not clipped, so a menu may open out of
  * it. Sized by `style` or by its children.
  */
-export function GlassPanel({ target, radius, under, onLevel, style, children, ...rest }: GlassPanelProps): ReactNode {
+export function GlassPanel({ target, ...props }: GlassPanelProps): ReactNode {
+  return target === undefined ? <SolidPanel {...props} /> : <LensPanel target={target} {...props} />;
+}
+
+/** Chat can have seven surfaces over the same moving list. Keep its text legible with one layer per surface. */
+function SolidPanel({ radius, under, onLevel, style, ...rest }: GlassPanelProps): ReactNode {
+  const c = useColors();
+  return (
+    <View
+      {...rest}
+      style={[{ borderRadius: radius, backgroundColor: c.raised, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder, boxShadow: c.knobShadow }, style]}
+    />
+  );
+}
+
+function LensPanel({ target, radius, under, onLevel, style, children, ...rest }: GlassPanelProps & { target: RefObject<View | null> }): ReactNode {
   const c = useColors();
   const [level, setLevel] = useState<GlassLevel>("none");
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -214,7 +229,7 @@ export function GlassButton({
   style,
   children,
 }: {
-  target: RefObject<View | null>;
+  target?: RefObject<View | null>;
   onPress: () => void;
   disabled?: boolean;
   label: string;

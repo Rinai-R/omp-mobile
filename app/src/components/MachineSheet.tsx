@@ -83,6 +83,14 @@ export function MachineSheet({ machine, probe, onOpen, onRemove, onRename, onClo
             </Text>
           </View>
         </View>
+        {probe?.state === "online" && probe.timings ? (
+          <View style={styles.group}>
+            <InfoRow label={t("machine.lookup")} value={`${probe.timings.lookupMs} ms`} />
+            <InfoRow label={t("machine.transport")} value={`${probe.timings.transportMs} ms`} />
+            {probe.timings.iceMs !== undefined ? <InfoRow label={t("machine.ice")} value={`${probe.timings.iceMs} ms`} /> : null}
+            <InfoRow label={t("machine.handshake")} value={`${probe.timings.handshakeMs} ms`} last />
+          </View>
+        ) : null}
         <Field label={t("machine.name")} value={name} onChangeText={setName} placeholder={shortName(machine.name)} />
         {changed ? <Button label={t("machine.saveName")} kind="plain" onPress={rename} /> : null}
         <View style={styles.group}>

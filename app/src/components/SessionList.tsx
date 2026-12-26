@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AppState, StyleSheet, Text, View } from "react-native";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AppState, StyleSheet, Text, View, type FontVariant } from "react-native";
 import { SEARCH_FEATURE, daemonFeatures, knownFeatures, listSessions, searchSessions } from "../api";
+import { sessionPreview, type HomeRow } from "../homeRows.ts";
 import { age, folderOf, isDone, type Marks, type SessionGroup } from "../sessionGroups";
 import { SANS, useColors, useStyles, type Palette } from "../theme";
 import { heldDetail } from "../takeover";
@@ -66,7 +67,7 @@ export function useMachineSessions(machine: Machine | undefined, active = true) 
     };
   }, [active, machineId, refresh]);
 
-  return { sessions, loading, error, refresh, setSessions };
+  return { sessions, loading, error, refresh, setSessions, live: machineId !== undefined && fetched.current === machineId && error === null };
 }
 
 /** How long typing pauses before the computer is searched, and the shortest query sent. */
@@ -95,26 +96,32 @@ export function useSessionSearch(machine: Machine | undefined, query: string, ac
   }, [machine?.url, active]);
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const asked = useRef(0);
+  const [revision, setRevision] = useState(0);
+  const refreshSearch = useCallback(() => {
+    setRevision((value) => value + 1);
+  }, []);
   const remote = canSearch && query.trim().length >= SEARCH_MIN_CHARS;
   useEffect(() => {
-    if (!remote || machine === undefined) return undefined;
-    const ask = ++asked.current;
+    if (!active || !remote || machine === undefined) return undefined;
+    let current = true;
     setResults(null);
     setError(null);
     const timer = setTimeout(() => {
       searchSessions(machine, query)
         .then((found) => {
-          if (ask === asked.current) setResults(found);
+          if (current) setResults(found);
         })
         .catch((cause: unknown) => {
-          if (ask === asked.current) setError(cause instanceof Error ? cause.message : String(cause));
+          if (current) setError(cause instanceof Error ? cause.message : String(cause));
         });
     }, SEARCH_DELAY_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, remote, machine?.url]);
-  return { remote, results, error };
+  }, [active, query, remote, machine?.id, machine?.url, revision]);
+  return { remote, results, error, refreshSearch };
 }
 
 /** How often the home refreshes its list, and with it the cached transcripts, while the app is in the foreground. */
@@ -182,9 +189,13 @@ export function SessionRow({
   const styles = useStyles(createStyles);
   const colors = useColors();
   const running = session.status === "streaming";
-  const waiting = (session.waiting ?? 0) > 0;
+  const waiting = (session.waiting ?? 0) > 0 || session.request !== undefined;
   const locked = session.openElsewhere === true;
   const when = age(session.updatedAt);
+  const preview = sessionPreview(session, snippet);
+  const folder = folderOf(session.cwd);
+  const terminal = locked || session.origin === "omp" ? t("session.terminalTag") : undefined;
+  const via = session.via === "herdr" ? t("session.viaHerdr") : session.via === "rex" ? t("session.viaRex") : undefined;
   return (
     <PressableScale
       onPress={() => onPress(session)}
@@ -197,10 +208,12 @@ export function SessionRow({
         label: session.title,
         value: [
           waiting ? t("session.waiting") : running ? t("session.running") : done ? t("session.done") : undefined,
-          folderOf(session.cwd),
-          running ? undefined : locked ? heldDetail(session.owner) : when,
-          locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
-          session.via === "herdr" ? t("session.viaHerdr") : session.via === "rex" ? t("session.viaRex") : undefined,
+          preview,
+          folder,
+          when,
+          locked ? heldDetail(session.owner) : undefined,
+          terminal,
+          via,
           pinned ? t("session.pinned") : undefined,
         ]
           .filter(Boolean)
@@ -208,45 +221,31 @@ export function SessionRow({
       })}
       accessibilityState={{ selected: current }}
     >
-      {/* Every title starts at the same line: the state, when there is one, leads the second line as a coloured dot and word. */}
-      <View style={styles.text}>
-        <Text style={styles.title} numberOfLines={1}>
-          {session.title}
-        </Text>
-        <View style={styles.detailRow}>
-          {busy ? (
-            <Spinner size={11} color={colors.fgMuted} />
-          ) : waiting ? (
-            <State dot={colors.warn} label={t("session.waitingTag")} />
-          ) : running ? (
-            <RunningMark label={t("session.running")} style={styles.stateText} />
-          ) : done ? (
-            <State check={colors.ok} label={t("session.done")} />
-          ) : null}
-          <Text style={styles.detail} numberOfLines={1}>
-            {(busy || waiting || running || done ? "· " : "") +
-              [
-                folderOf(session.cwd),
-                running ? undefined : when,
-                locked || session.origin === "omp" ? t("session.terminalTag") : undefined,
-                session.via === "herdr" ? t("session.viaHerdr") : session.via === "rex" ? t("session.viaRex") : undefined,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-          </Text>
-        </View>
-        {snippet !== undefined ? (
-          <Text style={styles.snippet} numberOfLines={2}>
-            {snippet}
-          </Text>
-        ) : null}
+      <View style={styles.titleRow}>
+        <Text style={styles.title} numberOfLines={1}>{session.title}</Text>
+        {pinned ? <PinGlyph size={13} color={colors.fgFaint} /> : null}
+        {busy ? <Spinner size={11} color={colors.fgMuted} /> : <Text style={styles.age}>{when}</Text>}
       </View>
-      {pinned ? <PinGlyph size={14} color={colors.fgFaint} /> : null}
+      {preview !== undefined ? (
+        <Text style={styles.snippet} numberOfLines={snippet === undefined ? 1 : 2}>{preview}</Text>
+      ) : null}
+      <View style={styles.detailRow}>
+        {waiting ? (
+          <State dot={colors.warn} label={t("session.waitingTag")} />
+        ) : running ? (
+          <RunningMark label={t("session.running")} style={styles.stateText} />
+        ) : done ? (
+          <State check={colors.ok} label={t("session.done")} />
+        ) : null}
+        <Text style={styles.detail} numberOfLines={1}>
+          {(waiting || running || done ? "· " : "") + [folder, terminal, via].filter(Boolean).join(" · ")}
+        </Text>
+      </View>
     </PressableScale>
   );
 }
 
-/** A session's state at the head of its second line: a dot (or a check) and its word, in the state's colour. */
+/** A dot (or a check) and its word, in the state's colour. */
 function State({ dot, check, label }: { dot?: string; check?: string; label: string }): ReactNode {
   const styles = useStyles(createStyles);
   const color = dot ?? check ?? "";
@@ -260,7 +259,46 @@ function State({ dot, check, label }: { dot?: string; check?: string; label: str
   );
 }
 
-/** Groups (what needs you, pinned, running, done, today, earlier), each a label over a card of two-line rows, as Settings groups its rows. */
+function GroupLabel({ group, title, count }: { group?: SessionGroup["key"]; title: string; count: number }): ReactNode {
+  const styles = useStyles(createStyles);
+  const label = group === "waiting" ? styles.labelAccent : group === "running" ? styles.labelLive : group === "done" ? styles.labelDone : styles.labelText;
+  return (
+    <View style={styles.label}>
+      <Text style={label} accessibilityRole="header">{title}</Text>
+      <Text style={styles.labelCount}>{count}</Text>
+    </View>
+  );
+}
+
+/** Home uses native cells. Only the two ends of each group need rounded corners. */
+export const HomeListItem = memo(function HomeListItem({ item, marks, onPress, onLongPress }: {
+  item: HomeRow;
+  marks: Marks;
+  onPress: (session: SessionSummary, at?: number) => void;
+  onLongPress: (session: SessionSummary) => void;
+}): ReactNode {
+  const styles = useStyles(createStyles);
+  if (item.kind === "heading") {
+    return <View style={styles.heading}><GroupLabel group={item.group} title={item.title} count={item.count} /></View>;
+  }
+  const { session, match, first, last } = item;
+  const message = match?.kind === "message" ? match : undefined;
+  return (
+    <View style={[styles.cell, first && styles.first, last && styles.last]}>
+      {!first ? <View style={styles.divider} /> : null}
+      <SessionRow
+        session={session}
+        done={isDone(session, marks.seen)}
+        pinned={marks.pinned.has(session.id)}
+        snippet={message?.snippet}
+        onPress={message === undefined ? onPress : () => onPress(session, message.timestamp)}
+        onLongPress={onLongPress}
+      />
+    </View>
+  );
+});
+
+/** The switcher's sheet owns its scroll view, so its groups use ordinary views. */
 export function SessionGroups({
   groups,
   marks,
@@ -282,14 +320,7 @@ export function SessionGroups({
     <RunClockScope>
       {groups.map((group) => (
         <View key={group.key} style={styles.group}>
-          <View style={styles.label}>
-            <Text
-              style={
-                group.key === "waiting" ? styles.labelAccent : group.key === "running" ? styles.labelLive : group.key === "done" ? styles.labelDone : styles.labelText
-              }
-            >{group.title}</Text>
-            <Text style={styles.labelCount}>{group.sessions.length}</Text>
-          </View>
+          <GroupLabel group={group.key} title={group.title} count={group.sessions.length} />
           <View style={styles.card}>
           {group.sessions.map((session, index) => (
             <View key={session.id}>
@@ -342,21 +373,25 @@ export function SearchResults({
 }
 
 function createStyles(c: Palette) {
-  const title = { fontFamily: SANS, fontSize: 16, lineHeight: 22, fontWeight: "500", letterSpacing: -0.2, color: c.fg } as const;
+  const meta = { fontFamily: SANS, fontSize: 12.5, lineHeight: 17, color: c.fgFaint } as const;
   const label = { fontFamily: SANS, fontSize: 13.5, lineHeight: 18, fontWeight: "600", color: c.fgMuted } as const;
   return {
-    // Two lines, 64 tall: the title over "state · folder · time"; every title starts at the same line.
-    row: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 64, paddingVertical: 10, paddingHorizontal: 14 },
+    row: { gap: 2, justifyContent: "center", minHeight: 58, paddingVertical: 8, paddingHorizontal: 14 },
     rowCurrent: { backgroundColor: c.selected },
     rowPressed: { backgroundColor: c.hover },
-    text: { flex: 1, minWidth: 0, gap: 3 },
-    title,
-    detailRow: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0, marginTop: 1 },
+    titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    title: { flex: 1, fontFamily: SANS, fontSize: 16, lineHeight: 21, fontWeight: "500", letterSpacing: -0.2, color: c.fg },
+    age: { ...meta, fontVariant: ["tabular-nums"] as FontVariant[] },
+    detailRow: { flexDirection: "row", alignItems: "center", gap: 4, minWidth: 0 },
     state: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 },
     stateDot: { width: 7, height: 7, borderRadius: 3.5 },
-    stateText: { fontFamily: SANS, fontSize: 13.5, lineHeight: 18, fontWeight: "600" },
-    detail: { flexShrink: 1, fontFamily: SANS, fontSize: 13.5, lineHeight: 18, color: c.fgFaint },
-    snippet: { fontFamily: SANS, fontSize: 13, lineHeight: 18, color: c.fgMuted },
+    stateText: { fontFamily: SANS, fontSize: 12.5, lineHeight: 17, fontWeight: "600" },
+    detail: { ...meta, flexShrink: 1 },
+    snippet: { fontFamily: SANS, fontSize: 14, lineHeight: 18, color: c.fgMuted },
+    heading: { marginHorizontal: 16 },
+    cell: { marginHorizontal: 16, overflow: "hidden", backgroundColor: c.group, borderColor: c.capsuleBorder, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth },
+    first: { borderTopLeftRadius: 16, borderTopRightRadius: 16, borderTopWidth: StyleSheet.hairlineWidth },
+    last: { borderBottomLeftRadius: 16, borderBottomRightRadius: 16, borderBottomWidth: StyleSheet.hairlineWidth, marginBottom: 10 },
     group: { marginHorizontal: 16, marginBottom: 20 },
     // The same card as a Settings group: solid, a hairline, rows split by inset hairlines.
     card: { borderRadius: 16, overflow: "hidden", backgroundColor: c.group, borderWidth: StyleSheet.hairlineWidth, borderColor: c.capsuleBorder },

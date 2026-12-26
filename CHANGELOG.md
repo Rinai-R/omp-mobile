@@ -4,6 +4,22 @@ CI publishes the section that matches a pushed `v<version>` tag as the descripti
 
 ## Unreleased
 
+## v0.10.0
+
+- Sessions now shows recent message previews and a compact approval queue. Tap the search or plus button beside the computer name. The list renders rows as you scroll.
+- See requests from other connected computers on the same screen. Tap a computer to open its sessions. Account-based relay pairing still checks presence only for unselected computers.
+- Schedule a prompt on a computer from Automations. Review the prompt, directory and time before confirming. Each run starts a new session using the computer's existing approval settings and may use paid model credits. Keep the daemon running. Missed runs are skipped.
+- Long chats reuse unchanged rows while replies stream. The chat controls no longer resample the scrolling transcript for a live blur.
+- Update both the app and daemon for receiver-controlled downloads. Short replies can pass queued file parts. A dropped direct connection can retry through the relay without resending a prompt.
+
+### 中文
+
+- 会话页新增最近消息摘要，审批队列默认展开一项。搜索和新建入口移到电脑名称右侧，长列表按需渲染。
+- 会话页会汇总其他已连接电脑上的待处理请求。点按电脑直接进入会话。账号中继仍只查询未选中电脑的在线状态。
+- 在「自动化」中设置定时提示词，核对电脑、目录、内容和时间后确认。每次运行会新建会话，沿用电脑上的审批设置，可能消耗模型额度。请保持 daemon 运行，错过的任务不会补跑。
+- 长对话在流式输出时复用未变的内容。对话浮层不再实时采样滚动中的消息做模糊处理。
+- 手机与 daemon 都更新后，大文件传输会根据接收进度控制发送量，短回复可优先发送。直连中断后可通过中继重连，不会自动重发提示词。
+
 ## v0.9.6
 
 - Update both ends to try direct LAN and P2P connections for relay-paired computers. The phone reports the data path and falls back to the encrypted relay when a direct route is unavailable.

@@ -20,7 +20,8 @@ import { renderQr } from "./qr.mjs";
 import { RpcSession } from "./rpc-session.mjs";
 import { Admission, Tailscale, isLoopbackHost } from "./admission.mjs";
 import { AttentionTracker, serveEvents } from "./attention.mjs";
-import { listOmpSessions, oneLine, promptTitle, readSessionMessages, sessionOwners } from "./omp-sessions.mjs";
+import { AutomationScheduler } from "./automations.mjs";
+import { listOmpSessions, messagePreview, oneLine, promptTitle, readSessionMessages, sessionOwners } from "./omp-sessions.mjs";
 import { askOwnerToLeave, forksOf, isOmpCommand, processInfo, sessionBusy, takeoverFarewell, tellTerminal } from "./takeover.mjs";
 import { TranscriptStore, deltaBody, deltaQuery } from "./transcripts.mjs";
 import { SessionSearchIndex, matchOf, rankRecords, searchTokens, sessionFilesUnder } from "./session-search.mjs";
@@ -140,9 +141,10 @@ export function promptImages(value) {
  * just those, labelled `sent`; `prompt-files`: a phone sends any file in parts
  * (`POST /sessions/:id/uploads`, then `POST /sessions/:id/uploads/:upload`
  * with `{offset, data}`), and a `prompt` frame's `files` (upload ids) saves
- * them on this computer and tells omp where (`uploads.mjs`).
+ * them on this computer and tells omp where (`uploads.mjs`). `automations`:
+ * `/automations` schedules prompts on this computer while the daemon runs.
  */
-const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files", "prompt-files"];
+const FEATURES = ["approval-forms", "approval-validation", "approval-snapshot", "prompt-images", "takeover", "heartbeat", "transcript-sync", "session-search", "fork", "subagents", "files", "sent-files", "prompt-files", "automations"];
 /** Search results a phone is sent at most. */
 const SEARCH_LIMIT = 50;
 /** Who a phone continues a session on, as the terminal it leaves is told. */
@@ -173,7 +175,7 @@ export function slimUpdate(event) {
 
 /** @typedef {{pid: number, busy: boolean, terminal: boolean}} SessionOwner */
 /** @typedef {{id: string, method: string, title: string, message?: string, options?: string[]}} PendingRequest */
-/** @typedef {{id: string, title: string, cwd: string, status: string, model?: string, createdAt: number, updatedAt: number, sessionFile?: string, origin: "daemon" | "omp", openElsewhere?: boolean, owner?: SessionOwner, waiting?: number, request?: PendingRequest}} SessionSummary */
+/** @typedef {{id: string, title: string, preview?: string, cwd: string, status: string, model?: string, createdAt: number, updatedAt: number, sessionFile?: string, origin: "daemon" | "omp", openElsewhere?: boolean, owner?: SessionOwner, waiting?: number, request?: PendingRequest}} SessionSummary */
 
 /** An error with the HTTP status it answers, and any detail its JSON answer carries. */
 function httpError(status, message, detail = {}) {
@@ -590,6 +592,7 @@ function storedSummary(stored) {
   return {
     id: stored.id,
     title: stored.title,
+    preview: stored.preview,
     cwd: stored.cwd,
     status: "idle",
     model: stored.model,
@@ -752,6 +755,11 @@ class SessionEntry {
     this.base = Number.isSafeInteger(messages.base) && messages.base > 0 ? messages.base : 0;
     this.id = state.sessionId ?? "";
     this.title = titleOf(this.messages, state, this.cwd);
+    this.preview = undefined;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      this.preview = messagePreview(this.messages[i]);
+      if (this.preview) break;
+    }
     // Opening a session is not using it: it is as recent as its last message (a new one: now).
     const known = Math.max(lastActivity(this.messages) ?? 0, Number(knownActivity) || 0);
     this.updatedAt = known > 0 ? known : Date.now();
@@ -762,6 +770,7 @@ class SessionEntry {
     return {
       id: this.id,
       title: this.title,
+      preview: this.preview !== this.title ? this.preview : undefined,
       cwd: this.cwd,
       // An omp that exited mid-turn is not running, whatever its last state said.
       status: !this.closed && this.state?.isStreaming === true ? "streaming" : "idle",
@@ -848,6 +857,7 @@ class SessionEntry {
         // a lifecycle event from a resumed omp, or a state echo are not.
         this.updatedAt = Date.now();
         this.messages.push(phoneMessage(event.message, this.blobDir));
+        this.preview = messagePreview(event.message) ?? this.preview;
         if (this.messages.length > MAX_LIVE_MESSAGES) {
           // Indices stay the transcript's: a phone's `since` still lines up after the front is dropped.
           const dropped = this.messages.length - MAX_LIVE_MESSAGES;
@@ -967,6 +977,12 @@ class Daemon {
     /** @type {Map<string, object>} */
     this.registry = loadRegistry(options.registryFile);
     this.attention = new AttentionTracker({ machine: hostname() });
+    this.automations = new AutomationScheduler({
+      file: `${options.registryFile ?? DEFAULT_REGISTRY_FILE}.automations.json`,
+      createSession: (cwd) => this.createSession(cwd),
+      attention: this.attention,
+      log: this.log,
+    });
     /** @type {Set<() => void>} open `/events` streams, ended on close */
     this.streams = new Set();
     /** OMP's own sessions as last listed, for resuming one the app picked. @type {Map<string, import("./omp-sessions.mjs").OmpSession>} */
@@ -1175,6 +1191,24 @@ class Daemon {
       return;
     }
     try {
+      const automation = /^\/automations(?:\/([\da-f-]+))?$/.exec(url.pathname);
+      if (automation !== null && (req.method === "POST" || (automation[1] === undefined ? req.method === "GET" : req.method === "DELETE"))) {
+        const id = automation[1];
+        if (req.method === "DELETE") this.automations.remove(id);
+        if (req.method === "POST") {
+          const body = await readBody(req);
+          if (id === undefined) this.automations.create(body);
+          else this.automations.setEnabled(id, body);
+        }
+        const automations = this.automations.list().map((job) => {
+          const sessionId = job.last?.sessionId;
+          const stored = this.registry.get(sessionId);
+          const session = this.sessions.get(sessionId)?.summary() ?? (stored && storedSummary(stored));
+          return { ...job, session };
+        });
+        sendJson(res, req.method === "POST" && !id ? 201 : 200, { cwd: this.options.cwd, automations });
+        return;
+      }
       if (url.pathname === "/sessions" && req.method === "GET") {
         sendJson(res, 200, { sessions: await this.listSessions() });
         return;
@@ -1333,7 +1367,10 @@ class Daemon {
       .map((session) => ({ ...session, status: "idle", origin: "omp" }));
     // A dormant session is as recent as its file when a terminal omp wrote it since, not when our own omp's exit did.
     for (const session of dormant) {
-      session.updatedAt = dormantActivity(this.registry.get(session.id), this.ompSessions.get(session.id));
+      const scanned = this.ompSessions.get(session.id);
+      const updatedAt = dormantActivity(this.registry.get(session.id), scanned);
+      if (scanned && (updatedAt > session.updatedAt || !session.preview)) session.preview = scanned.preview;
+      session.updatedAt = updatedAt;
     }
     const marked = await Promise.all(
       [...dormant, ...others].map(async (session) => {
@@ -1486,11 +1523,13 @@ class Daemon {
   }
 
   remember(entry) {
+    const summary = entry.summary();
     this.registry.set(entry.id, {
       id: entry.id,
       title: entry.title,
       cwd: entry.cwd,
-      model: entry.summary().model,
+      model: summary.model,
+      preview: summary.preview,
       createdAt: entry.createdAt,
       updatedAt: entry.updatedAt,
       sessionFile: entry.state?.sessionFile,
@@ -2114,6 +2153,7 @@ class Daemon {
 
   /** Keepalive pings and the idle-session reaper, once the daemon listens; old stashed images and sent files go. */
   startTimers() {
+    this.automations.start();
     pruneBlobCache(this.blobDir);
     this.transcripts.prune();
     this.uploads.prune();
@@ -2159,6 +2199,7 @@ class Daemon {
   }
 
   async close() {
+    this.automations.stop();
     clearInterval(this.heartbeat);
     clearInterval(this.reaper);
     for (const end of this.streams) end();

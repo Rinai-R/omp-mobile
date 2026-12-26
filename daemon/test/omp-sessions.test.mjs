@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, utim
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { listOmpSessions, parseLsof, readSessionMessages, sessionOwners } from "../src/omp-sessions.mjs";
+import { listOmpSessions, parseLsof, readSessionFile, readSessionMessages, sessionOwners } from "../src/omp-sessions.mjs";
 import { Daemon, parseArgs } from "../src/server.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "omp-home-"));
@@ -46,6 +46,18 @@ test("terminal sessions are listed newest first, titled by the slot, the first p
   assert.ok(sessions[0].sessionFile.endsWith("1_titled.jsonl"), "the newest copy of a moved session wins");
   assert.deepEqual((await listOmpSessions(sessionsRoot, { limit: 1 })).map((s) => s.id), ["titled"]);
   assert.deepEqual(await listOmpSessions(join(home, "missing")), []);
+});
+
+test("previews use the last visible reply even after a large tool result, skipping private blocks and incomplete lines", async () => {
+  const file = join(home, "preview.jsonl");
+  const entry = (role, content) => JSON.stringify({ type: "message", message: { role, content } });
+  const lines = [slot("Review"), header("p", "/work"), entry("toolResult", "x".repeat(100_000)),
+    entry("assistant", [{ type: "thinking", text: "private" }, { type: "text", text: "Tests\npassed" }]),
+    entry("toolResult", "secret"), entry("assistant", [{ type: "toolCall", text: "private" }]), '{"type":"message",'];
+  writeFileSync(file, lines.join("\n"));
+  assert.equal((await readSessionFile(file)).preview, "Tests passed");
+  writeFileSync(file, [header("p", "/work"), prompt("first prompt")].join("\n") + "\n");
+  assert.equal((await readSessionFile(file)).preview, undefined, "avoid duplicating the title");
 });
 
 test("lsof output maps each held owner lock to its process", () => {

@@ -14,7 +14,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
-import { parseInline, parseMarkdown, type Align, type Block, type Inline, type ListItem } from "../markdown";
+import { createStreamingParser, parseInline, parseMarkdown, type Align, type Block, type Inline, type ListItem } from "../markdown";
 import { columnWidths, shrinkColumns, type Run } from "../tableLayout";
 import { t, type Language } from "../i18n/index.ts";
 import { useLanguage } from "../i18n/native.ts";
@@ -138,9 +138,13 @@ function Blocks({ blocks, ctx, tail }: { blocks: Block[]; ctx: Context; tail?: R
   return (
     <>
       {blocks.map((block, index) => (
-        <View key={index} style={index === 0 ? undefined : { marginTop: spaceBefore(block, blocks[index - 1], ctx) }}>
-          <BlockView block={block} ctx={ctx} tail={index === last && inline ? tail : undefined} />
-        </View>
+        <BlockView
+          key={index}
+          marginTop={spaceBefore(block, blocks[index - 1], ctx)}
+          block={block}
+          ctx={ctx}
+          tail={index === last && inline ? tail : undefined}
+        />
       ))}
       {tail !== undefined && !inline ? (
         <Text style={[ctx.styles.paragraph, last >= 0 && { marginTop: ctx.styles.space.nested }]} maxFontSizeMultiplier={ctx.styles.scale.body}>
@@ -151,20 +155,32 @@ function Blocks({ blocks, ctx, tail }: { blocks: Block[]; ctx: Context; tail?: R
   );
 }
 
+// A virtualized row can mount many times. Let its inline nodes live exactly
+// as long as the parsed block, including when the history cache evicts it.
+const inlineByBlock = new WeakMap<Block, Inline[]>();
+function inlineOf(block: Extract<Block, { kind: "paragraph" | "heading" }>): Inline[] {
+  let nodes = inlineByBlock.get(block);
+  if (nodes === undefined) {
+    nodes = parseInline(block.text);
+    inlineByBlock.set(block, nodes);
+  }
+  return nodes;
+}
+
 function BlockViewImpl({ block, ctx, tail }: { block: Block; ctx: Context; tail?: ReactNode }): ReactNode {
   const { styles } = ctx;
   switch (block.kind) {
     case "paragraph":
       return (
         <Text style={ctx.dim === true ? styles.dimText : styles.paragraph} selectable={ctx.selectable} maxFontSizeMultiplier={styles.scale.body}>
-          {renderInline(parseInline(block.text), styles)}
+          {renderInline(inlineOf(block), styles)}
           {tail}
         </Text>
       );
     case "heading":
       return (
         <Text style={styles[`h${block.level}`]} selectable={ctx.selectable} accessibilityRole="header" maxFontSizeMultiplier={styles.scale.heading}>
-          {renderInline(parseInline(block.text), styles)}
+          {renderInline(inlineOf(block), styles)}
           {tail}
         </Text>
       );
@@ -187,13 +203,15 @@ function BlockViewImpl({ block, ctx, tail }: { block: Block; ctx: Context; tail?
   }
 }
 
-/**
- * A block renders again only when it changed: while a reply streams, the
- * blocks above its last one are equal but new objects, so compare their
- * content (cheap next to laying them out).
- */
+/** Completed blocks keep their identity. Compare prose too, for nested list items still being parsed. */
 const BlockView = memo(
-  BlockViewImpl,
+  function BlockView({ marginTop, ...props }: { marginTop: number; block: Block; ctx: Context; tail?: ReactNode }) {
+    return (
+      <View style={marginTop === 0 ? undefined : { marginTop }}>
+        <BlockViewImpl {...props} />
+      </View>
+    );
+  },
   (prev, next) =>
     prev.ctx.styles === next.ctx.styles &&
     prev.ctx.language === next.ctx.language &&
@@ -202,7 +220,9 @@ const BlockView = memo(
     prev.ctx.dim === next.ctx.dim &&
     prev.ctx.selectable === next.ctx.selectable &&
     prev.tail === next.tail &&
-    (prev.block === next.block || JSON.stringify(prev.block) === JSON.stringify(next.block)),
+    prev.marginTop === next.marginTop &&
+    (prev.block === next.block ||
+      (prev.block.kind === "paragraph" && next.block.kind === "paragraph" && prev.block.text === next.block.text)),
 );
 
 const BULLETS = ["•", "◦", "▪"];
@@ -498,16 +518,19 @@ function TableBlock({ block, styles, selectable }: { block: Extract<Block, { kin
 function MarkdownImpl({
   text,
   caret,
+  streaming = false,
   variant = "reply",
   selectable = true,
 }: {
   text: string;
   caret?: ReactNode;
+  streaming?: boolean;
   variant?: MarkdownVariant;
   selectable?: boolean;
 }): ReactNode {
   const styles = useStyles(variant === "thought" ? createThoughtStyles : createReplyStyles);
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const parse = useMemo(() => streaming ? createStreamingParser() : parseMarkdown, [streaming]);
+  const blocks = useMemo(() => parse(text), [parse, text]);
   const language = useLanguage();
   const ctx = useMemo<Context>(() => ({ styles, quoted: false, language, selectable }), [styles, language, selectable]);
   return (

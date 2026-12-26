@@ -238,16 +238,30 @@ function streamingText(event: Record<string, unknown>): { text?: string; thinkin
   return {};
 }
 
-function updateItem(items: ChatItem[], id: string, update: (item: MessageItem | ToolItem) => void): ChatItem[] {
-  let found = false;
-  const next = items.map((item) => {
-    if (item.id !== id) return item;
-    found = true;
-    const copy = { ...item } as MessageItem | ToolItem;
-    update(copy);
-    return copy;
-  });
-  return found ? next : items;
+function applyToolUpdate(items: ChatItem[], event: Record<string, unknown>, copy: boolean): ChatItem[] {
+  const id = event.toolCallId;
+  if (typeof id !== "string" || id === "") return items;
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item?.kind !== "tool" || item.id !== id) continue;
+    const next = copy ? items.slice() : items;
+    if (event.type === "tool_execution_update") {
+      next[at] = { ...item, partial: event.partialResult };
+    } else {
+      const isError = event.isError === true;
+      next[at] = {
+        ...item,
+        result: event.result,
+        isError,
+        status: isError ? "error" : "done",
+        partial: undefined,
+        images: resultImages(event.result),
+        endedAt: Date.now(),
+      };
+    }
+    return next;
+  }
+  return items;
 }
 
 /**
@@ -257,6 +271,7 @@ function updateItem(items: ChatItem[], id: string, update: (item: MessageItem | 
  */
 function openIndex(items: ChatItem[], message: AgentMessage | undefined): number {
   if (message?.id !== undefined) {
+    if (items.at(-1)?.id === message.id) return items.length - 1;
     const byId = items.findIndex((entry) => entry.id === message.id);
     if (byId !== -1) return byId;
   }
@@ -327,6 +342,56 @@ export function withStreaming(items: ChatItem[], message: AgentMessage): ChatIte
   );
 }
 
+/** Apply deltas in wire order, copying the array at most once per run of updates.
+ * A cumulative event can be ahead of a delta, so concatenating deltas first is unsafe. */
+export function applyEvents(items: ChatItem[], events: readonly Record<string, unknown>[]): ChatItem[] {
+  let next = items;
+  for (const event of events) {
+    if (event.type === "message_update") next = applyUpdate(next, event, next === items);
+    else if (event.type === "tool_execution_update") next = applyToolUpdate(next, event, next === items);
+    else next = applyEvent(next, event);
+  }
+  return next;
+}
+
+function applyUpdate(items: ChatItem[], event: Record<string, unknown>, copy: boolean): ChatItem[] {
+  const message = event.message as AgentMessage | undefined;
+  const delta = streamingText(event);
+  if (delta.text === undefined && delta.thinking === undefined) return items;
+  const at = openIndex(items, message);
+  const entry = items[at];
+  if (entry?.kind !== "message") return items;
+  const now = Date.now();
+  const content = message?.content;
+  const hasContent = typeof content === "string" || Array.isArray(content);
+  const wholeThinking = hasContent ? thinkingOf(content) : undefined;
+  const streamed = {
+    text: (entry.streamed?.text ?? "") + (delta.text ?? ""),
+    thinking: (entry.streamed?.thinking ?? "") + (delta.thinking ?? ""),
+  };
+  const text = !hasContent && entry.streamed?.text === entry.text
+    ? streamed.text
+    : settleStream(streamed.text, hasContent ? textOf(content) : entry.text, hasContent);
+  const thinking = wholeThinking === undefined && entry.streamed?.thinking === entry.thinking
+    ? streamed.thinking
+    : settleStream(streamed.thinking, wholeThinking ?? entry.thinking ?? "", wholeThinking !== undefined);
+  const thinkingStartedAt = entry.thinkingStartedAt ?? (delta.thinking !== undefined ? now : undefined);
+  // Thinking ends where the answer starts.
+  const thinkingMs = entry.thinkingMs ??
+    (delta.text !== undefined && delta.text !== "" && thinkingStartedAt !== undefined ? now - thinkingStartedAt : undefined);
+  const next = copy ? items.slice() : items;
+  next[at] = {
+    ...entry,
+    text,
+    thinking: thinking === "" ? entry.thinking : thinking,
+    streamed,
+    thinkingStartedAt,
+    thinkingMs,
+    streaming: true,
+  };
+  return next;
+}
+
 /**
  * Fold one OMP session event into the transcript.
  * Events are the same union `omp --mode rpc` emits; only the parts the native
@@ -359,42 +424,7 @@ export function applyEvent(items: ChatItem[], event: Record<string, unknown>): C
     }
     return [...items.filter((entry) => entry.id !== item.id), item];
   }
-  if (type === "message_update") {
-    const message = event.message as AgentMessage | undefined;
-    const delta = streamingText(event);
-    if (delta.text === undefined && delta.thinking === undefined) return items;
-    const at = openIndex(items, message);
-    if (at === -1) return items;
-    const now = Date.now();
-    // The message's content as this event carries it: cumulative, but written out late or early.
-    const content = message?.content;
-    const hasContent = typeof content === "string" || Array.isArray(content);
-    return items.map((entry, index) => {
-      if (index !== at || entry.kind !== "message") return entry;
-      const streamed = {
-        text: (entry.streamed?.text ?? "") + (delta.text ?? ""),
-        thinking: (entry.streamed?.thinking ?? "") + (delta.thinking ?? ""),
-      };
-      const wholeText = hasContent ? textOf(content) : entry.text;
-      const wholeThinking = (hasContent ? thinkingOf(content) : undefined) ?? entry.thinking ?? "";
-      const text = settleStream(streamed.text, wholeText, hasContent);
-      const thinking = settleStream(streamed.thinking, wholeThinking, hasContent && thinkingOf(content) !== undefined);
-      const thinkingStartedAt = entry.thinkingStartedAt ?? (delta.thinking !== undefined ? now : undefined);
-      // Thinking ends where the answer starts.
-      const thinkingMs =
-        entry.thinkingMs ??
-        (delta.text !== undefined && delta.text !== "" && thinkingStartedAt !== undefined ? now - thinkingStartedAt : undefined);
-      return {
-        ...entry,
-        text,
-        thinking: thinking === "" ? entry.thinking : thinking,
-        streamed,
-        thinkingStartedAt,
-        thinkingMs,
-        streaming: true,
-      };
-    });
-  }
+  if (type === "message_update") return applyUpdate(items, event, true);
   if (type === "message_end") {
     const message = event.message as AgentMessage | undefined;
     if (message === undefined) return items;
@@ -446,30 +476,7 @@ export function applyEvent(items: ChatItem[], event: Record<string, unknown>): C
     };
     return [...items.filter((entry) => entry.id !== id), tool];
   }
-  if (type === "tool_execution_update") {
-    const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
-    if (id === "") return items;
-    return updateItem(items, id, (item) => {
-      if (item.kind !== "tool") return;
-      item.partial = event.partialResult;
-    });
-  }
-  if (type === "tool_execution_end") {
-    const id = typeof event.toolCallId === "string" ? event.toolCallId : "";
-    if (id === "") return items;
-    const isError = event.isError === true;
-    const result = event.result;
-    const images = resultImages(result);
-    return updateItem(items, id, (item) => {
-      if (item.kind !== "tool") return;
-      item.result = result;
-      item.isError = isError;
-      item.status = isError ? "error" : "done";
-      item.partial = undefined;
-      item.images = images;
-      item.endedAt = Date.now();
-    });
-  }
+  if (type === "tool_execution_update" || type === "tool_execution_end") return applyToolUpdate(items, event, true);
   if (type === "auto_compaction_start" || type === "auto_retry_start" || type === "auto_retry_end") {
     const level: NoticeItem["level"] =
       type === "auto_retry_end" && event.success !== true ? "error" : type === "auto_retry_start" ? "warning" : "info";

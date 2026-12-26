@@ -56,6 +56,14 @@ Install the APK from the [releases page](https://github.com/Rinai-R/omp-mobile/r
 - **With an account (recommended):** sign in with GitHub, Google or Zhihu (or email and password) on the public [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) relay. The sheet lists the account's computers; **Add a new computer** shows a one-time code (`ABCD-EFGH`, ten minutes, one use). On the computer, run `/mobile login ABCD-EFGH` in OMP, or `omp-mobile relay login ABCD-EFGH` in a terminal: the computer joins the account with no password of its own (the relay is turned on if the daemon ran without it), and the phone adds it by itself.
 - **Other ways:** **Scan to pair** the QR code the computer shows, **Direct address** for a Tailscale or LAN address and token (a pairing link can be pasted there too), or **Self-hosted relay** for your own server.
 
+#### Sessions and automations
+
+Tap a computer to open its sessions. Use the buttons beside its name to search or start a session. The Sessions badge counts waiting sessions. Requests on other directly reachable or anonymously paired computers link to their chats. Account-based relay pairing exposes only presence for unselected computers.
+
+With the app and daemon on v0.10.0 or later, open **Automations** on the selected computer. Enter a prompt and working directory, choose a future time on the phone's clock, then review and confirm. Each run opens a new OMP session with the computer's usual tool approval policy and may consume paid model credits. Check the result by opening the session from the task.
+
+The daemon saves schedules beside its session registry. It can run them while the phone is disconnected. Keep the computer awake and the daemon running. It skips missed runs and avoids overlapping runs of the same task. Repeats use fixed intervals of one hour, 24 hours or seven days, so local time can shift with daylight saving time. Pause repeats or remove a schedule to prevent future runs. Removing a schedule leaves existing sessions intact.
+
 #### Sessions in herdr
 
 When the computer runs herdr-core terminals (`hc`), a session whose omp runs in one opens on the phone through herdr instead of being taken over: the omp stays in its terminal, the phone types into it once your own draft there is sent or cleared, Stop interrupts it, and its tool approvals and questions show their dialog box with keys that go in only while that dialog is still up. Messages arrive whole as omp writes them. `omp-mobile --herdr off` turns it off; `--herdr on` refuses to fall back to a takeover while herdr is down.
@@ -81,6 +89,8 @@ The daemon never starts Rex. Rex not installed, not running, or older than contr
 The daemon can also be reached through the public relay of [ds-harness-remote](https://github.com/liguobao/ds-harness-remote) (`https://dsh.r2049.cn`), with no Tailscale and no account. In OMP run `/mobile relay` (or start the daemon with `omp-mobile --relay` and run `omp-mobile relay pair`). Scan the code it shows (**Other ways → Scan to pair**), or paste its link into **Direct address**; the phone shows the computer's key fingerprint and an 8-digit code, which you type where the computer asks. Traffic is end-to-end encrypted between the phone and the daemon (Noise IK, both keys pinned); the relay only forwards ciphertext. Everything works as over Tailscale. `omp-mobile relay status` lists paired phones, `omp-mobile relay revoke <id>` removes one, and removing the computer on the phone ends the pairing too.
 
 With both ends updated, the phone tries a direct WebRTC data channel first. The Computers screen shows the path that answered the latest check. **LAN** uses a local route, **P2P** uses another direct route, and **Relay** forwards encrypted data through the server. The server still handles discovery, authorization and signaling on all three paths. A server that offers STUN can help peers behind NAT find a direct route. If negotiation fails, the phone falls back to Relay.
+
+With both ends on v0.10.0 or later, the phone acknowledges received file and snapshot chunks. This bounds queued data and lets short replies through during large transfers. Older peers still use the original tunnel framing.
 
 Direct negotiation exchanges network addresses with the paired device through the signaling service. To disable it, restart the daemon with `OMP_MOBILE_FORCE_RELAY=1`. The daemon also uses Relay when its optional `@roamhq/wrtc` binary is unavailable. The authenticated `/status` response reports `relay.mode` (`Mixed` for simultaneous different paths, `Disconnected` with no phone connected).
 

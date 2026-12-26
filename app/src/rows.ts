@@ -128,12 +128,9 @@ export function layoutRows(items: readonly ChatItem[], streaming = false): Row[]
       const stop = answers.at(-1)?.stop;
       current.end = stop === "error" ? "failed" : stop === "aborted" ? "stopped" : "done";
       current.live = running ? liveOf(turnItems) : undefined;
-      const text = answers
-        .map((item) => item.text.trim())
-        .filter((value) => value !== "")
-        .join("\n\n");
-      if (!running && text !== "") {
-        push<"tail">({ kind: "tail", id: `tail:${current.id}`, text, at: current.endedAt, last: answers.at(-1) });
+      if (!running) {
+        const text = answers.map((item) => item.text.trim()).filter((value) => value !== "").join("\n\n");
+        if (text !== "") push<"tail">({ kind: "tail", id: `tail:${current.id}`, text, at: current.endedAt, last: answers.at(-1) });
       }
     }
     turn = undefined;

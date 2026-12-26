@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode, type Ref } from "react";
 import { BackHandler, Image, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
 import Reanimated, { ReduceMotion, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
@@ -18,11 +18,8 @@ import { PressableScale } from "./ui";
 const ROW = 48;
 
 /**
- * The message box as separate pieces of the app's glass over `glass` (the
- * transcript): two small chips of session facts (model and thinking, context
- * use), then the field, one capsule holding `+` for photos, attached photos,
- * the text and send or stop. Messages OMP holds for its next step
- * sit on their own glass above.
+ * Session controls above a capsule for attachments, text and send or stop.
+ * Messages OMP holds for its next step sit in a panel above them.
  */
 export const Composer = memo(function Composer({
   draftKey,
@@ -43,7 +40,6 @@ export const Composer = memo(function Composer({
   queued,
   onModel,
   inputRef,
-  glass,
 }: {
   /** Where the typed text lives (`drafts.ts`): it outlives this screen, and a keystroke renders only the composer. */
   draftKey: string;
@@ -70,8 +66,6 @@ export const Composer = memo(function Composer({
   onModel: () => void;
   /** The text field, measured on send so the message flies from where it was typed. */
   inputRef?: Ref<TextInput>;
-  /** What the glass shows: the transcript, a `GlassTarget` beside the composer. */
-  glass: RefObject<View | null>;
 }): ReactNode {
   const styles = useStyles(createStyles);
   const colors = useColors();
@@ -104,7 +98,7 @@ export const Composer = memo(function Composer({
   return (
     <View style={styles.root}>
       {queued.length > 0 ? (
-        <GlassPanel target={glass} radius={18}>
+        <GlassPanel radius={18}>
           <View style={styles.queue} accessibilityLabel={t("composer.queued", { count: queued.length })}>
             {queued.slice(0, MAX_QUEUED).map((text, index) => (
               <View key={index} style={styles.queueRow}>
@@ -133,7 +127,7 @@ export const Composer = memo(function Composer({
           hitSlop={6}
           style={styles.chipModel}
         >
-          <GlassPanel target={glass} radius={CHIP / 2}>
+          <GlassPanel radius={CHIP / 2}>
             <View style={styles.chip}>
               <BrandMark size={10} />
               <Text style={styles.chipStrong} numberOfLines={1} maxFontSizeMultiplier={1.2}>
@@ -148,7 +142,7 @@ export const Composer = memo(function Composer({
           </GlassPanel>
         </PressableScale>
         {contextPercent !== undefined ? (
-          <GlassPanel target={glass} radius={CHIP / 2}>
+          <GlassPanel radius={CHIP / 2}>
             <View style={styles.chip} accessible accessibilityLabel={t("composer.contextA11y", { percent: Math.round(contextPercent) })}>
               <Ring percent={contextPercent} />
               <Text style={styles.chipText} maxFontSizeMultiplier={1.2}>
@@ -161,7 +155,7 @@ export const Composer = memo(function Composer({
       <View>
       {menu ? (
         <Reanimated.View entering={menuIn} exiting={menuOut} style={styles.menu}>
-          <GlassPanel target={glass} radius={radius.xl}>
+          <GlassPanel radius={radius.xl}>
             <View style={styles.menuBody}>
               <MenuItem icon={<ImageGlyph size={18} color={colors.fg} />} label={t("composer.library")} onPress={() => pick("library")} />
               <View style={styles.menuDivider} />
@@ -177,12 +171,12 @@ export const Composer = memo(function Composer({
         </Reanimated.View>
       ) : null}
       <View style={styles.row}>
-        <GlassPanel target={glass} radius={ROW / 2} style={[styles.field, readOnly && styles.off]}>
+        <GlassPanel radius={ROW / 2} style={[styles.field, readOnly && styles.off]}>
           {attachments.length > 0 ? (
             <View style={styles.attachments}>
               {attachments.map((item) => (
                 <View key={item.id} style={item.kind === "file" ? styles.fileChip : styles.attachment}>
-                  {item.kind === "file" ? <FileChip file={item} /> : <Image source={{ uri: item.uri }} style={styles.attachmentImage} />}
+                  {item.kind === "file" ? <FileChip file={item} /> : <Image source={{ uri: item.uri }} resizeMethod="resize" style={styles.attachmentImage} />}
                   <Pressable
                     onPress={() => onRemoveAttachment(item.id)}
                     hitSlop={8}
@@ -373,7 +367,6 @@ function createStyles(c: Palette) {
   } as const;
   const chipText = { fontFamily: SANS, fontSize: 11.5, lineHeight: 15, fontWeight: "500", color: c.fgMuted } as const;
   return {
-    // Floats over the transcript's end: every piece is its own glass, nothing holds them.
     root: { gap: 8 },
     queue: { gap: 4, paddingHorizontal: 14, paddingVertical: 10 },
     queueRow: { flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 },
